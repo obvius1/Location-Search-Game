@@ -99,9 +99,10 @@ async function loadRulesData() {
 // De optionele regel zit in de spelcode: "-Z" achteraan betekent "geen taken in uitgesloten zones".
 // Zo hebben beide teams vanzelf dezelfde keuze, en geeft een andere keuze ook andere kaarten.
 const RULE_SUFFIX = '-Z';
-const codeBase = (code) => String(code || '').trim().toUpperCase().replace(/-Z$/, '');
+const normCode = (code) => String(code || '').trim().toUpperCase();
+const ruleFromCode = (code) => normCode(code).endsWith(RULE_SUFFIX);
+const codeBase = (code) => ruleFromCode(code) ? normCode(code).slice(0, -RULE_SUFFIX.length) : normCode(code);
 const codeWithRule = (code, on) => codeBase(code) + (on ? RULE_SUFFIX : '');
-const ruleFromCode = (code) => String(code || '').trim().toUpperCase().endsWith(RULE_SUFFIX);
 
 function newWizard() {
     return {
@@ -711,7 +712,7 @@ function renderWizard() {
     if (w.step === 1) {
         return `<div class="pad">${steps}
             <h2 class="step-title">Spelcode en regels</h2>
-            <input class="input code-in" id="wiz-code" value="${esc(codeWithRule(w.code, w.zoneLock))}" maxlength="8" autocomplete="off" aria-label="Spelcode">
+            <input class="input code-in" id="wiz-code" value="${esc(codeWithRule(w.code, w.zoneLock))}" maxlength="10" autocomplete="off" aria-label="Spelcode">
             <button class="link" id="wiz-gen" style="align-self:center">Maak een nieuwe code</button>
             <button class="row" data-open="tour"><div class="txt"><div class="q">Eerste keer? Hoe werkt het spel</div></div>${ARROW}</button>
             <section class="block"><h2 class="head">Optionele spelregels</h2>${ruleToggle(false, w.zoneLock)}</section>
