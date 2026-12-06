@@ -11,7 +11,7 @@ let GAME_CARDS = {
  */
 async function loadCards() {
     try {
-        const response = await fetch('./data/cards.json?t=' + Date.now());
+        const response = await fetch('./data/cards.json', { cache: 'no-cache' });
         if (!response.ok) {
             throw new Error(`HTTP error! status: ${response.status}`);
         }

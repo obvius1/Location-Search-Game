@@ -97,7 +97,7 @@ async function loadRailwayData() {
             }
         }
         
-        // Laad de buffer zone (1.5km rondom de lijn)
+        // Laad de buffer zone (800 m aan elke kant van de lijn)
         const bufferResponse = await fetch('./data/Oostende-Antwerpen-Spoorlijn-Buffer.geojson');
         if (bufferResponse.ok) {
             const bufferData = await bufferResponse.json();
@@ -212,73 +212,36 @@ function checkR40(lat, lng) {
     };
 }
 
+// Ruime rechthoek rond Gent: zones lopen tot hier en worden daarna afgeknipt aan het speelveld
+const FAR = { north: 51.15, south: 50.95, east: 3.90, west: 3.55 };
+
 /**
- * Controleert aan welke kant van de Leie-Schelde lijn een punt ligt
- * Vindt het dichtstbijzijnde lijnsegment en gebruikt het cross product daarvan
+ * Gebied langs de Leie-Scheldelijn tot aan de noord- of zuidrand, als ring van [lat, lng]
+ * (de lijn loopt van west naar oost en wordt aan beide uiteinden horizontaal doorgetrokken)
  */
+function besideLeieSchelde(edgeLat) {
+    const line = LEIE_SCHELDE_LINE.map(p => [p.lat, p.lng]);
+    return [[edgeLat, FAR.west], [edgeLat, FAR.east], [line[line.length - 1][0], FAR.east], ...line.slice().reverse(), [line[0][0], FAR.west]];
+}
+
+/**
+ * Controleert aan welke kant van de Leie-Schelde lijn een punt ligt.
+ * Gebruikt hetzelfde vlak als de uitgesloten zone op de kaart, zodat het antwoord over je fiets
+ * en de zone bij de tegenstander altijd overeenkomen. (Kijken naar het dichtste lijnstuk gaf in
+ * de bochten van de Schelde het verkeerde antwoord.)
+ */
+let leieScheldeNorth = null;
 function checkLeieSchelde(lat, lng) {
     if (LEIE_SCHELDE_LINE.length < 2) {
         console.warn('Leie-Schelde lijn niet geladen');
         return { answer: "Onbekend", north: null };
     }
-    
-    let minDistance = Infinity;
-    let closestCross = 0;
-    
-    // Vind het dichtstbijzijnde segment
-    for (let i = 0; i < LEIE_SCHELDE_LINE.length - 1; i++) {
-        const start = LEIE_SCHELDE_LINE[i];
-        const end = LEIE_SCHELDE_LINE[i + 1];
-        
-        // Bereken afstand van punt tot lijnsegment
-        const distance = pointToSegmentDistance(lat, lng, start, end);
-        
-        if (distance < minDistance) {
-            minDistance = distance;
-            
-            // Bereken cross product voor dit segment
-            // Positief = links van de lijn (noorden), negatief = rechts (zuiden)
-            closestCross = (end.lng - start.lng) * (lat - start.lat) - 
-                          (end.lat - start.lat) * (lng - start.lng);
-        }
-    }
-    
+    if (!leieScheldeNorth) leieScheldeNorth = besideLeieSchelde(FAR.north).map(([y, x]) => ({ lat: y, lng: x }));
+    const north = isPointInPolygon(lat, lng, leieScheldeNorth);
     return {
-        answer: closestCross > 0 ? "Noorden van Leie-Schelde" : "Zuiden van Leie-Schelde",
-        north: closestCross > 0
+        answer: north ? "Noorden van Leie-Schelde" : "Zuiden van Leie-Schelde",
+        north
     };
-}
-
-/**
- * Berekent de afstand van een punt tot een lijnsegment
- */
-function pointToSegmentDistance(lat, lng, segStart, segEnd) {
-    // Vector van segment start naar punt
-    const px = lng - segStart.lng;
-    const py = lat - segStart.lat;
-    
-    // Vector van segment
-    const sx = segEnd.lng - segStart.lng;
-    const sy = segEnd.lat - segStart.lat;
-    
-    // Lengte van segment (squared)
-    const segmentLengthSq = sx * sx + sy * sy;
-    
-    if (segmentLengthSq === 0) {
-        // Segment is een punt
-        return calculateDistance(lat, lng, segStart.lat, segStart.lng);
-    }
-    
-    // Projectie van punt op segment (0 = start, 1 = end)
-    let t = (px * sx + py * sy) / segmentLengthSq;
-    t = Math.max(0, Math.min(1, t)); // Clamp tussen 0 en 1
-    
-    // Dichtstbijzijnde punt op segment
-    const closestLat = segStart.lat + t * sy;
-    const closestLng = segStart.lng + t * sx;
-    
-    // Afstand van punt tot dichtstbijzijnde punt op segment
-    return calculateDistance(lat, lng, closestLat, closestLng);
 }
 
 /**
@@ -330,58 +293,6 @@ function checkRailwayBuffer(lat, lng) {
 }
 
 /**
- * Controleert welke Colruyt het verste is van huidige locatie
- */
-function checkFurthestColruyt(lat, lng) {
-    const colruyts = getPOIsByType('colruyts');
-
-    if (colruyts.length === 0) {
-        return { answer: null, name: null, distance: null, sorted: [] };
-    }
-
-    // Bereken afstand naar elke Colruyt, sorteer verste eerst
-    const sorted = colruyts.map(colruyt => ({
-        name: colruyt.name,
-        distance: Math.round(calculateDistance(lat, lng, colruyt.lat, colruyt.lng))
-    })).sort((a, b) => b.distance - a.distance);
-
-    // Verste = eerste, dichtste = laatste (niet tonen)
-    const furthest = sorted[0];
-    return {
-        answer: furthest.name,
-        name: furthest.name,
-        distance: furthest.distance,
-        sorted: sorted.slice(0, -1) // alle behalve de dichtste
-    };
-}
-
-/**
- * Controleert welke kattenopvang/asiel het verste is
- */
-function checkFurthestCatlocation(lat, lng) {
-    const catlocations = getPOIsByType('catlocations');
-
-    if (catlocations.length === 0) {
-        return { answer: null, name: null, distance: null, sorted: [] };
-    }
-
-    // Bereken afstand naar elke kattenopvang, sorteer verste eerst
-    const sorted = catlocations.map(catlocation => ({
-        name: catlocation.name,
-        distance: Math.round(calculateDistance(lat, lng, catlocation.lat, catlocation.lng))
-    })).sort((a, b) => b.distance - a.distance);
-
-    // Verste = eerste, dichtste = laatste (niet tonen)
-    const furthest = sorted[0];
-    return {
-        answer: furthest.name,
-        name: furthest.name,
-        distance: furthest.distance,
-        sorted: sorted.slice(0, -1) // alle behalve de dichtste
-    };
-}
-
-/**
  * Voert alle checks uit voor een gegeven locatie
  */
 function performAllChecks(lat, lng) {
@@ -408,8 +319,6 @@ function performAllChecks(lat, lng) {
             dampoort: checkDampoort(lat, lng),
             watersportbaan: checkWatersportbaan(lat, lng),
             railwayBuffer: checkRailwayBuffer(lat, lng),
-            furthestColruyt: checkFurthestColruyt(lat, lng),
-            furthestCatlocation: checkFurthestCatlocation(lat, lng),
             neighborhood: neighborhood
         }
     };
@@ -482,7 +391,11 @@ function getNeighborhoodAtLocation(lat, lng) {
  * @param {string} neighborhoodName - Naam van de wijk
  * @returns {Array<string>} Array van aangrenzende wijknamen
  */
+const adjacentCache = new Map();
+
 function getAdjacentNeighborhoods(neighborhoodName) {
+    // De wijken veranderen niet: elke wijk maar één keer uitrekenen
+    if (adjacentCache.has(neighborhoodName)) return adjacentCache.get(neighborhoodName);
     const targetNeighborhood = CITY_NEIGHBORHOODS.find(n => n.name === neighborhoodName);
     if (!targetNeighborhood) {
         console.warn(`Wijk "${neighborhoodName}" niet gevonden`);
@@ -501,6 +414,7 @@ function getAdjacentNeighborhoods(neighborhoodName) {
         }
     }
     
+    adjacentCache.set(neighborhoodName, adjacentNames);
     return adjacentNames;
 }
 

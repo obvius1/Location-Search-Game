@@ -26,13 +26,16 @@ function onMapStateChanged() {
     if (typeof UI !== 'undefined') UI.refreshMapStatus();
 }
 
+// Markers als ingebouwde SVG: geen afbeeldingen van elders nodig, dus ook offline zichtbaar
+const PIN_COLORS = { red: '#CB2B3E', blue: '#2A81CB', green: '#2AAD27', black: '#3D3D3D' };
 const MARKER_ICON = (color) => L.icon({
-    iconUrl: `https://raw.githubusercontent.com/pointhi/leaflet-color-markers/master/img/marker-icon-2x-${color}.png`,
-    shadowUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/images/marker-shadow.png',
+    iconUrl: 'data:image/svg+xml,' + encodeURIComponent(
+        `<svg xmlns="http://www.w3.org/2000/svg" width="50" height="82" viewBox="0 0 25 41">` +
+        `<path d="M12.5 .75C6 .75 .75 6 .75 12.5c0 9 11.75 27.5 11.75 27.5S24.25 21.5 24.25 12.5C24.25 6 19 .75 12.5 .75z" fill="${PIN_COLORS[color]}" stroke="#fff" stroke-width="1.5"/>` +
+        `<circle cx="12.5" cy="12.5" r="4.5" fill="#fff"/></svg>`),
     iconSize: [25, 41],
     iconAnchor: [12, 41],
-    popupAnchor: [1, -34],
-    shadowSize: [41, 41]
+    popupAnchor: [1, -34]
 });
 
 /**
@@ -48,7 +51,8 @@ function initializeMap() {
 
     L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
         attribution: '© OpenStreetMap contributors',
-        maxZoom: 19
+        maxZoom: 19,
+        crossOrigin: true   // zo kan de service worker de tegels bewaren voor offline
     }).addTo(map);
 
     // Markeer de WEC (centrum)
@@ -122,9 +126,6 @@ function fitToField(bottomPadding = 0) {
 }
 
 /**
- * Centreer op een punt in het zichtbare deel (boven een eventueel onderblad)
- */
-/**
  * Zoom in op waar de getoonde kaartcontext over gaat (anders het hele speelveld)
  */
 function fitToContext(bottomPadding = 0) {
@@ -140,6 +141,9 @@ function fitToContext(bottomPadding = 0) {
     map.fitBounds(focus, { paddingTopLeft: [24, 24], paddingBottomRight: [24, 24 + bottomPadding], animate: false, maxZoom: 16 });
 }
 
+/**
+ * Centreer op een punt in het zichtbare deel (boven een eventueel onderblad)
+ */
 function centerOn(latlng, zoom, bottomPadding = 0) {
     map.invalidateSize();
     map.setView(latlng, zoom, { animate: false });
@@ -548,6 +552,9 @@ function stopLiveLocation() {
         liveWatchId = null;
     }
     liveTrackingEnabled = false;
+    // Geen verouderde positie laten staan: de zonechip en "jouw positie" rekenen ermee
+    currentLiveLat = null;
+    currentLiveLng = null;
     if (liveMarker) { map.removeLayer(liveMarker); liveMarker = null; }
     if (liveAccuracyCircle) { map.removeLayer(liveAccuracyCircle); liveAccuracyCircle = null; }
     onMapStateChanged();
@@ -621,286 +628,49 @@ function excludedGeometry(layers) {
     }
 }
 
+// FAR (ruime rechthoek rond Gent) en besideLeieSchelde staan in geoUtils.js
+const FAR_BOX = [[FAR.north, FAR.west], [FAR.north, FAR.east], [FAR.south, FAR.east], [FAR.south, FAR.west]];
+const westOf = (lng) => [[FAR.north, FAR.west], [FAR.north, lng], [FAR.south, lng], [FAR.south, FAR.west]];
+const eastOf = (lng) => [[FAR.north, lng], [FAR.north, FAR.east], [FAR.south, FAR.east], [FAR.south, lng]];
+const northOf = (lat) => [[FAR.north, FAR.west], [FAR.north, FAR.east], [lat, FAR.east], [lat, FAR.west]];
+const southOf = (lat) => [[lat, FAR.west], [lat, FAR.east], [FAR.south, FAR.east], [FAR.south, FAR.west]];
+const toRing = (points) => points.map(p => [p.lat, p.lng]);
+
 /**
- * Maak een exclusion layer op basis van het antwoord
+ * Alles wat dichter bij `target` ligt dan bij `other`: het halve vlak aan die kant van de
+ * middelloodlijn, als ruime vierhoek. Gerekend in meters (lengtegraden geschaald met cos(lat)).
+ */
+function closerTo(target, other) {
+    const midLat = (target.lat + other.lat) / 2, midLng = (target.lng + other.lng) / 2;
+    const k = Math.cos(midLat * Math.PI / 180);
+    const nx = (target.lng - other.lng) * k, ny = target.lat - other.lat;
+    const len = Math.hypot(nx, ny), reach = 0.5;   // 0,5° is ruim buiten het speelveld
+    const n = [nx / len * reach, ny / len * reach];   // van de lijn naar target
+    const u = [-n[1], n[0]];                          // langs de lijn
+    const point = (x, y) => [midLat + y, midLng + x / k];
+    return [point(-u[0], -u[1]), point(u[0], u[1]), point(u[0] + n[0], u[1] + n[1]), point(-u[0] + n[0], -u[1] + n[1])];
+}
+
+/**
+ * Uitgesloten gebied voor een vraag met twee vaste antwoorden: telkens de kant waar de fiets NIET staat
  */
 function createExclusionLayer(answer) {
-    if (!answer) return null;
-    
-    const exclusionStyle = {
-        color: '#ef4444',
-        fillColor: '#ef4444',
-        fillOpacity: 0.25,
-        weight: 2,
-        dashArray: '5, 5',
-        interactive: false,
-        pane: 'exclusionPane' // Gebruik custom pane met lage z-index
-    };
-    
-    // Grotere bounding box die heel Gent bedekt
-    const largeBounds = {
-        north: 51.15,
-        south: 50.95,
-        east: 3.90,
-        west: 3.55
-    };
-    
-    // Binnen R40 -> je bent binnen, sluit alles BUITEN R40 uit
-    if (answer === 'Binnen R40') {
-        const outerBox = [
-            [largeBounds.north, largeBounds.west],
-            [largeBounds.north, largeBounds.east],
-            [largeBounds.south, largeBounds.east],
-            [largeBounds.south, largeBounds.west]
-        ];
-        const r40Coords = R40_POLYGON.map(point => [point.lat, point.lng]);
-        return L.polygon([outerBox, r40Coords], exclusionStyle);
+    const area = (rings) => L.polygon(rings, EXCLUSION_AREA_STYLE);
+    switch (answer) {
+        case 'Binnen R40': return area([FAR_BOX, toRing(R40_POLYGON)]);
+        case 'Buiten R40': return area(toRing(R40_POLYGON));
+        case 'Noorden van Leie-Schelde': return area(besideLeieSchelde(FAR.south));
+        case 'Zuiden van Leie-Schelde': return area(besideLeieSchelde(FAR.north));
+        case 'Dichter bij Weba': return area(closerTo(LOCATIONS.ikea, LOCATIONS.weba));
+        case 'Dichter bij IKEA': return area(closerTo(LOCATIONS.weba, LOCATIONS.ikea));
+        case 'Oosten van Dampoort': return area(westOf(LOCATIONS.dampoort.lng));
+        case 'Westen van Dampoort': return area(eastOf(LOCATIONS.dampoort.lng));
+        case 'Oosten van watersportbaan tip': return area(westOf(LOCATIONS.watersportbaan_tip.lng));
+        case 'Westen van watersportbaan tip': return area(eastOf(LOCATIONS.watersportbaan_tip.lng));
+        case 'Binnen 800m van spoorlijn': return area([FAR_BOX, toRing(RAILWAY_BUFFER)]);
+        case 'Buiten 800m van spoorlijn': return area(toRing(RAILWAY_BUFFER));
+        default: return null;
     }
-    
-    // Buiten R40 -> je bent buiten, sluit alles BINNEN R40 uit
-    if (answer === 'Buiten R40') {
-        const r40Coords = R40_POLYGON.map(point => [point.lat, point.lng]);
-        return L.polygon(r40Coords, exclusionStyle);
-    }
-    
-    // Noorden van Leie-Schelde -> je bent in noorden, sluit ZUIDEN uit
-    if (answer === 'Noorden van Leie-Schelde') {
-        const lineCoords = LEIE_SCHELDE_LINE.map(point => [point.lat, point.lng]);
-        
-        const southBox = [
-            [largeBounds.south, largeBounds.west],
-            [largeBounds.south, largeBounds.east],
-            [lineCoords[lineCoords.length - 1][0], largeBounds.east],
-            ...lineCoords.slice().reverse(),
-            [lineCoords[0][0], largeBounds.west]
-        ];
-        return L.polygon(southBox, exclusionStyle);
-    }
-    
-    // Zuiden van Leie-Schelde -> je bent in zuiden, sluit NOORDEN uit
-    if (answer === 'Zuiden van Leie-Schelde') {
-        const lineCoords = LEIE_SCHELDE_LINE.map(point => [point.lat, point.lng]);
-        
-        const northBox = [
-            [largeBounds.north, largeBounds.west],
-            [largeBounds.north, largeBounds.east],
-            [lineCoords[lineCoords.length - 1][0], largeBounds.east],
-            ...lineCoords.slice().reverse(),
-            [lineCoords[0][0], largeBounds.west]
-        ];
-        return L.polygon(northBox, exclusionStyle);
-    }
-    
-    // Dichter bij Weba -> je bent dichter bij Weba, sluit gebied dat dichter bij IKEA is uit
-    if (answer === 'Dichter bij Weba') {
-        const ikea = LOCATIONS.ikea;
-        const weba = LOCATIONS.weba;
-        
-        // Middelpunt en gecorrigeerde richting
-        const midLat = (ikea.lat + weba.lat) / 2;
-        const midLng = (ikea.lng + weba.lng) / 2;
-        const dx = weba.lng - ikea.lng;
-        const dy = weba.lat - ikea.lat;
-        const cosLat = Math.cos(midLat * Math.PI / 180);
-        const cos2 = cosLat * cosLat;
-        const A = dy;                  // coefficient for (lat - midLat)
-        const B = dx * cos2;           // coefficient for (lng - midLng)
-
-        // Signed side functie: A*(lat-midLat) + B*(lng-midLng)
-        // Let op: S(ikea) < 0, S(weba) > 0
-        const sideSign = (lat, lng) => A * (lat - midLat) + B * (lng - midLng);
-        const targetSign = Math.sign(sideSign(ikea.lat, ikea.lng)); // we willen IKEA-zijde uitsluiten
-
-        // Snijpunten met de bounding box randen
-        const eps = 1e-12;
-        const ints = [];
-        if (Math.abs(B) > eps) {
-            // lat vaste waarde -> los lng op
-            const topLng = midLng - (A / B) * (largeBounds.north - midLat);
-            if (topLng >= largeBounds.west && topLng <= largeBounds.east) ints.push([largeBounds.north, topLng]);
-            const botLng = midLng - (A / B) * (largeBounds.south - midLat);
-            if (botLng >= largeBounds.west && botLng <= largeBounds.east) ints.push([largeBounds.south, botLng]);
-        } else {
-            // B ~ 0 => verticale lijn op lng = midLng
-            ints.push([largeBounds.north, midLng]);
-            ints.push([largeBounds.south, midLng]);
-        }
-        if (Math.abs(A) > eps) {
-            // lng vaste waarde -> los lat op
-            const rightLat = midLat - (B / A) * (largeBounds.east - midLng);
-            if (rightLat >= largeBounds.south && rightLat <= largeBounds.north) ints.push([rightLat, largeBounds.east]);
-            const leftLat = midLat - (B / A) * (largeBounds.west - midLng);
-            if (leftLat >= largeBounds.south && leftLat <= largeBounds.north) ints.push([leftLat, largeBounds.west]);
-        } else {
-            // A ~ 0 => horizontale lijn op lat = midLat
-            ints.push([midLat, largeBounds.west]);
-            ints.push([midLat, largeBounds.east]);
-        }
-        
-        // Dedupe snijpunten (lijn kan hoek exact raken)
-        const uniqueInts = [];
-        for (const p of ints) {
-            if (!uniqueInts.some(q => Math.abs(q[0] - p[0]) < 1e-10 && Math.abs(q[1] - p[1]) < 1e-10)) uniqueInts.push(p);
-        }
-        
-        // Hoeken op de IKEA-zijde (te excluderen)
-        const corners = [
-            { lat: largeBounds.north, lng: largeBounds.west },
-            { lat: largeBounds.north, lng: largeBounds.east },
-            { lat: largeBounds.south, lng: largeBounds.east },
-            { lat: largeBounds.south, lng: largeBounds.west }
-        ];
-        let sideCorners = corners.filter(c => sideSign(c.lat, c.lng) * targetSign >= 0);
-        
-        // Fallback: kies 2 beste hoeken als filter geen exact 2 oplevert
-        if (sideCorners.length !== 2) {
-            sideCorners = corners
-                .map(c => ({...c, score: sideSign(c.lat, c.lng) * targetSign}))
-                .sort((a, b) => b.score - a.score)
-                .slice(0, 2);
-        }
-        
-        // Bouw convex polygon (2 snijpunten + 2 hoeken) en sorteer op hoek rond middelpunt
-        const points = [
-            ...uniqueInts.map(p => ({ lat: p[0], lng: p[1] })),
-            ...sideCorners
-        ];
-        const cx = points.reduce((s, p) => s + p.lat, 0) / points.length;
-        const cy = points.reduce((s, p) => s + p.lng, 0) / points.length;
-        points.sort((a, b) => Math.atan2(a.lat - cx, a.lng - cy) - Math.atan2(b.lat - cx, b.lng - cy));
-        
-        return L.polygon(points.map(p => [p.lat, p.lng]), exclusionStyle);
-    }
-    
-    // Dichter bij IKEA -> je bent dichter bij IKEA, sluit gebied dat dichter bij Weba is uit
-    if (answer === 'Dichter bij IKEA') {
-        const ikea = LOCATIONS.ikea;
-        const weba = LOCATIONS.weba;
-        
-        const midLat = (ikea.lat + weba.lat) / 2;
-        const midLng = (ikea.lng + weba.lng) / 2;
-        const dx = weba.lng - ikea.lng;
-        const dy = weba.lat - ikea.lat;
-        const cosLat = Math.cos(midLat * Math.PI / 180);
-        const cos2 = cosLat * cosLat;
-        const A = dy;
-        const B = dx * cos2;
-        const sideSign = (lat, lng) => A * (lat - midLat) + B * (lng - midLng);
-        const targetSign = Math.sign(sideSign(weba.lat, weba.lng)); // we willen Weba-zijde uitsluiten
-
-        const eps = 1e-12;
-        const ints = [];
-        if (Math.abs(B) > eps) {
-            const topLng = midLng - (A / B) * (largeBounds.north - midLat);
-            if (topLng >= largeBounds.west && topLng <= largeBounds.east) ints.push([largeBounds.north, topLng]);
-            const botLng = midLng - (A / B) * (largeBounds.south - midLat);
-            if (botLng >= largeBounds.west && botLng <= largeBounds.east) ints.push([largeBounds.south, botLng]);
-        } else {
-            ints.push([largeBounds.north, midLng]);
-            ints.push([largeBounds.south, midLng]);
-        }
-        if (Math.abs(A) > eps) {
-            const rightLat = midLat - (B / A) * (largeBounds.east - midLng);
-            if (rightLat >= largeBounds.south && rightLat <= largeBounds.north) ints.push([rightLat, largeBounds.east]);
-            const leftLat = midLat - (B / A) * (largeBounds.west - midLng);
-            if (leftLat >= largeBounds.south && leftLat <= largeBounds.north) ints.push([leftLat, largeBounds.west]);
-        } else {
-            ints.push([midLat, largeBounds.west]);
-            ints.push([midLat, largeBounds.east]);
-        }
-        const uniqueInts = [];
-        for (const p of ints) {
-            if (!uniqueInts.some(q => Math.abs(q[0] - p[0]) < 1e-10 && Math.abs(q[1] - p[1]) < 1e-10)) uniqueInts.push(p);
-        }
-        
-        const corners = [
-            { lat: largeBounds.north, lng: largeBounds.west },
-            { lat: largeBounds.north, lng: largeBounds.east },
-            { lat: largeBounds.south, lng: largeBounds.east },
-            { lat: largeBounds.south, lng: largeBounds.west }
-        ];
-        let sideCorners = corners.filter(c => sideSign(c.lat, c.lng) * targetSign >= 0);
-        if (sideCorners.length !== 2) {
-            sideCorners = corners
-                .map(c => ({...c, score: sideSign(c.lat, c.lng) * targetSign}))
-                .sort((a, b) => b.score - a.score)
-                .slice(0, 2);
-        }
-        
-        const points = [
-            ...uniqueInts.map(p => ({ lat: p[0], lng: p[1] })),
-            ...sideCorners
-        ];
-        const cx = points.reduce((s, p) => s + p.lat, 0) / points.length;
-        const cy = points.reduce((s, p) => s + p.lng, 0) / points.length;
-        points.sort((a, b) => Math.atan2(a.lat - cx, a.lng - cy) - Math.atan2(b.lat - cx, b.lng - cy));
-        
-        return L.polygon(points.map(p => [p.lat, p.lng]), exclusionStyle);
-    }
-    
-    // Oosten van Dampoort -> je bent in oosten, sluit WESTEN uit
-    if (answer === 'Oosten van Dampoort') {
-        const westBox = [
-            [largeBounds.north, largeBounds.west],
-            [largeBounds.north, LOCATIONS.dampoort.lng],
-            [largeBounds.south, LOCATIONS.dampoort.lng],
-            [largeBounds.south, largeBounds.west]
-        ];
-        return L.polygon(westBox, exclusionStyle);
-    }
-    
-    // Westen van Dampoort -> je bent in westen, sluit OOSTEN uit
-    if (answer === 'Westen van Dampoort') {
-        const eastBox = [
-            [largeBounds.north, LOCATIONS.dampoort.lng],
-            [largeBounds.north, largeBounds.east],
-            [largeBounds.south, largeBounds.east],
-            [largeBounds.south, LOCATIONS.dampoort.lng]
-        ];
-        return L.polygon(eastBox, exclusionStyle);
-    }
-    
-    // Oosten van watersportbaan tip -> je bent in oosten, sluit WESTEN uit
-    if (answer === 'Oosten van watersportbaan tip') {
-        const westBox = [
-            [largeBounds.north, largeBounds.west],
-            [largeBounds.north, LOCATIONS.watersportbaan_tip.lng],
-            [largeBounds.south, LOCATIONS.watersportbaan_tip.lng],
-            [largeBounds.south, largeBounds.west]
-        ];
-        return L.polygon(westBox, exclusionStyle);
-    }
-    
-    // Westen van watersportbaan tip -> je bent in westen, sluit OOSTEN uit
-    if (answer === 'Westen van watersportbaan tip') {
-        const eastBox = [
-            [largeBounds.north, LOCATIONS.watersportbaan_tip.lng],
-            [largeBounds.north, largeBounds.east],
-            [largeBounds.south, largeBounds.east],
-            [largeBounds.south, LOCATIONS.watersportbaan_tip.lng]
-        ];
-        return L.polygon(eastBox, exclusionStyle);
-    }
-    
-    // Binnen 800m van spoorlijn -> je bent binnen buffer, sluit alles BUITEN buffer uit
-    if (answer === 'Binnen 800m van spoorlijn') {
-        const outerBox = [
-            [largeBounds.north, largeBounds.west],
-            [largeBounds.north, largeBounds.east],
-            [largeBounds.south, largeBounds.east],
-            [largeBounds.south, largeBounds.west]
-        ];
-        const bufferCoords = RAILWAY_BUFFER.map(point => [point.lat, point.lng]);
-        return L.polygon([outerBox, bufferCoords], exclusionStyle);
-    }
-    
-    // Buiten 800m van spoorlijn -> je bent buiten buffer, sluit alles BINNEN buffer uit
-    if (answer === 'Buiten 800m van spoorlijn') {
-        const bufferCoords = RAILWAY_BUFFER.map(point => [point.lat, point.lng]);
-        return L.polygon(bufferCoords, exclusionStyle);
-    }
-    
-    return null;
 }
 
 /**
@@ -909,16 +679,8 @@ function createExclusionLayer(answer) {
 function createExclusionLayerFromData(exclusionData) {
     if (!exclusionData) return null;
     
-    const exclusionStyle = {
-        color: '#ef4444',
-        fillColor: '#ef4444',
-        fillOpacity: 0.5,
-        weight: 2,
-        dashArray: '5, 5',
-        interactive: false,
-        pane: 'exclusionPane'
-    };
-    
+    const exclusionStyle = EXCLUSION_AREA_STYLE;
+
     // Neighborhood exclusions
     if (exclusionData.type === 'neighborhood') {
         const { answer, allowedNeighborhoods, selectedNeighborhood } = exclusionData;
@@ -1017,17 +779,9 @@ function createExclusionLayerFromData(exclusionData) {
     // Ten noorden/zuiden of oosten/westen van een positie: de andere helft valt weg
     if (exclusionData.type === 'halfPlane') {
         const { axis, value, keep } = exclusionData;
-        const B = { north: 51.15, south: 50.95, east: 3.90, west: 3.55 };
-        let box;
-        if (axis === 'lat') {
-            box = keep === 'above'
-                ? [[value, B.west], [value, B.east], [B.south, B.east], [B.south, B.west]]
-                : [[B.north, B.west], [B.north, B.east], [value, B.east], [value, B.west]];
-        } else {
-            box = keep === 'above'
-                ? [[B.north, B.west], [B.north, value], [B.south, value], [B.south, B.west]]
-                : [[B.north, value], [B.north, B.east], [B.south, B.east], [B.south, value]];
-        }
+        const box = axis === 'lat'
+            ? (keep === 'above' ? southOf(value) : northOf(value))
+            : (keep === 'above' ? westOf(value) : eastOf(value));
         return L.polygon(box, exclusionStyle);
     }
 
@@ -1058,43 +812,14 @@ function createExclusionLayerFromData(exclusionData) {
         if (answer === 'yes') {
             // "Ja" = seeker is BINNEN radius van de fiets
             // Sluit alles BUITEN de cirkel uit (rood)
-            // Gebruik een grote bounding box met een gat in het midden
-            
-            const largeBounds = {
-                north: 51.15,
-                south: 50.95,
-                east: 3.90,
-                west: 3.55
-            };
-            
-            // Bereken cirkel punten (64 punten)
+            // Ruime rechthoek met de cirkel als gat
             const circlePoints = getCirclePoints(seekerLocation.lat, seekerLocation.lng, radius, 360 / 64);
-            
-            // Outer box met cirkel gat
-            const outerBox = [
-                [largeBounds.north, largeBounds.west],
-                [largeBounds.north, largeBounds.east],
-                [largeBounds.south, largeBounds.east],
-                [largeBounds.south, largeBounds.west]
-            ];
-            
-            return L.polygon([outerBox, circlePoints], exclusionStyle);
+            return L.polygon([FAR_BOX, circlePoints], exclusionStyle);
         } else {
             // "Nee" = seeker is BUITEN radius van de fiets
             // Sluit alles BINNEN de cirkel uit (rood)
             
-            const circle = L.circle([seekerLocation.lat, seekerLocation.lng], {
-                color: exclusionStyle.color,
-                fillColor: exclusionStyle.fillColor,
-                fillOpacity: exclusionStyle.fillOpacity,
-                radius: radius,
-                weight: exclusionStyle.weight,
-                dashArray: exclusionStyle.dashArray,
-                interactive: false,
-                pane: 'exclusionPane'
-            });
-            
-            return circle;
+            return L.circle([seekerLocation.lat, seekerLocation.lng], { ...exclusionStyle, radius });
         }
     }
     
@@ -1158,12 +883,15 @@ function startLiveLocation() {
                     color: '#2563eb',
                     fillColor: '#93c5fd',
                     fillOpacity: 0.15,
-                    weight: 1
+                    weight: 1,
+                    interactive: false
                 }).addTo(map);
             }
         },
         (error) => {
             console.warn('Live locatie fout:', error);
+            // Geen toestemming: er komt nooit een positie, dus uitzetten in plaats van te blijven wachten
+            if (error.code === error.PERMISSION_DENIED) stopLiveLocation();
         },
         {
             enableHighAccuracy: false,

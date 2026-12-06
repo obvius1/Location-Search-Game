@@ -16,7 +16,7 @@ Een locatiegebaseerd spel voor 2 teams in Gent, geïnspireerd door Jet Lag: The 
 
 ## 🕹️ Hoe te spelen
 
-1. **Nieuw spel**: beide teams kiezen **exact dezelfde** spelcode en dezelfde optionele regel
+1. **Nieuw spel**: beide teams kiezen **exact dezelfde** spelcode. De optionele regel zit in de code (`-Z` achteraan), dus die is vanzelf gelijk
 2. **Verstop de fiets**: zet de fiets op de kaart (GPS of tikken, versleep de pin) en vul de checklist in
 3. **De flop**: beide teams zien dezelfde kaarten, 4 per fase (tab **Flop**)
 4. **Wie was eerst?**: open een kaart en kies **Wij** of **De tegenstander**
@@ -51,7 +51,7 @@ Bij elke vraag toont de kaart waar ze over gaat. Was de tegenstander eerst, dan 
 
 ## ⚙️ Optionele spelregels
 
-Kies je bij de start van een nieuw spel. Tijdens het spel liggen ze vast (zichtbaar onder **Meer**).
+Kies je bij de start van een nieuw spel. De keuze staat in de spelcode (`-Z` achteraan = regel aan), zodat beide teams dezelfde hebben. Tijdens het spel liggen ze vast (zichtbaar onder **Meer**).
 
 | Regel | Default | Beschrijving |
 |---|---|---|
@@ -79,12 +79,14 @@ gent-location-game/
 ├── geoUtils.js             # Geografische berekeningen
 ├── storage.js              # LocalStorage
 ├── service-worker.js       # Offline PWA support
+├── version.js              # Versienummer (verhogen bij elke release)
 ├── manifest.json           # PWA manifest
 ├── data/
 │   ├── cards.json          # Kaartdefinities (hider checklist + speelkaarten)
 │   ├── geo-data.json       # POI-locaties (colruyts, bibliotheken, etc.)
 │   ├── rules.json          # Vaste + optionele spelregels
-│   └── stadswijken-gent.geojson  # GeoJSON met Gentse wijken
+│   ├── stadswijken-gent.geojson  # GeoJSON met Gentse wijken
+│   └── Oostende-Antwerpen-Spoorlijn(-Buffer).geojson  # Spoorlijn en 800 m-zone
 └── icons/                  # PWA app icons
 ```
 

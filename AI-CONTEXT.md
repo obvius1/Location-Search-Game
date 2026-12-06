@@ -11,7 +11,7 @@ Dit bestand is voor AI-assistenten, zodat ze het project snel begrijpen zonder d
 **Doel**: Locatiespel voor 2 teams in Gent. Elk team verstopt een fiets, het andere team zoekt die via taken en vragen.
 **Stack**: Vanilla JavaScript, HTML/CSS, Leaflet 1.9.4, polygon-clipping 0.15.7 (via unpkg), localStorage
 **Deployment**: GitHub Pages (statische site, geen backend)
-**Laatst bijgewerkt**: 9 oktober 2026
+**Laatst bijgewerkt**: 6 december 2026
 
 Er speelt op dit moment niemand een spel. Oude opgeslagen spellen hoeven niet compatibel te blijven.
 
@@ -44,7 +44,7 @@ Alles is lokaal. De teams communiceren via WhatsApp/Messenger (antwoorden, foto'
 | answerType | Vraag | Zone (Wij) / jouw antwoord (Tegenstander) |
 |---|---|---|
 | `r40` | Binnen/buiten R40? | Point-in-polygon op R40_POLYGON |
-| `leie-schelde` | Noorden/zuiden van Leie-Schelde? | Kant van de lijn |
+| `leie-schelde` | Noorden/zuiden van Leie-Schelde? | Kant van de lijn: `besideLeieSchelde` (geoUtils.js) geeft het vlak voor zowel het antwoord als de zone |
 | `proximity` | Dichter bij Weba of IKEA? | Middelloodlijn |
 | `dampoort` / `watersportbaan` | Oosten/westen van ...? | Longitude |
 | `bufferLine` | Binnen 800 m van de spoorlijn? | Buffer rond de lijn |
@@ -80,7 +80,7 @@ gent-location-game/
 ├── map.js              # Leaflet-kaart, uitgesloten zones, kaartcontext, live locatie
 ├── game.js             # Spelregels: flop, oplossen, zones, kopiëren, antwoorden over je fiets, undo
 ├── ui.js               # Schermen: wizard, tabs Kaart/Flop/Meer, onderbladen, toast
-├── service-worker.js   # Offline cache (network-first), bump CACHE_NAME bij elke release
+├── service-worker.js   # Offline cache: app network-first (na 3 s de bewaarde kopie), kaarttegels en lettertypes cache-first in een eigen cache
 ├── manifest.json
 └── data/
     ├── cards.json      # hiderChecklist + kaarten (3 fases)
@@ -164,7 +164,10 @@ Zones hangen aan de vaste kaart-ID (`${seed}_${index}`), nooit aan de plek in de
 3. Undo kan enkel de laatste actie terugdraaien, via de toast. Later: een opgeloste kaart openen en het antwoord aanpassen, of "Terug in de flop" (ook als Wij/De tegenstander verkeerd gekozen werd).
 4. De ingebouwde browser van de editor onderdrukt `confirm()`; daarom alles in de pagina.
 6. iPhone-app op het beginscherm: houd `apple-mobile-web-app-status-bar-style` op `default`. Met `black-translucent` maakt iOS 26 de app een statusbalk te kort (zwarte balk onderaan, WebKit-bug 301108); dat is niet met CSS op te lossen.
-5. Bij elke release `APP_VERSION` in version.js verhogen: dat is de versie onder Meer én de cachenaam van de service worker. Nieuwe JS-bestanden ook toevoegen aan `urlsToCache` in service-worker.js.
+5. Bij elke release `APP_VERSION` in version.js verhogen: dat is de versie onder Meer én de cachenaam van de service worker. Nieuwe JS- en databestanden ook toevoegen aan `urlsToCache` in service-worker.js.
+7. Het antwoord over je eigen fiets (`Game.hideAnswer`) en de zone bij de tegenstander (`createExclusionLayer*`) moeten altijd dezelfde geometrie gebruiken. Wijzig je een van de twee, test dan met willekeurige posities dat het juiste antwoord de fiets nooit uitsluit en het foute antwoord wel.
+8. Laad databestanden zonder tijdstempel in de URL (`fetch(url, { cache: 'no-cache' })`): met `?t=...` vindt de service worker offline geen kopie.
+9. Markers zijn ingebouwde SVG's (`MARKER_ICON` in map.js), geen afbeeldingen van een andere site.
 
 ## Later (besproken, nog niet gebouwd)
 - Rand-van-speelveld vraag, meer optionele regels, andere steden

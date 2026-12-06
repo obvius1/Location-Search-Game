@@ -89,7 +89,7 @@ async function copyText(text, btn) {
 }
 async function loadRulesData() {
     try {
-        const data = await (await fetch('data/rules.json?t=' + Date.now())).json();
+        const data = await (await fetch('./data/rules.json', { cache: 'no-cache' })).json();
         RULES_LIST = data.rules || [];
         OPTIONAL_RULE_TEXTS = (data.optionalRules || []).filter(r => r.key === 'zoneLockEnabled').map(r => r.text);
     } catch (error) {
@@ -195,11 +195,14 @@ window.addEventListener('resize', () => {
 });
 
 document.addEventListener('DOMContentLoaded', async () => {
-    await loadZones();
-    await loadNeighborhoods();
-    await loadRailwayData();
-    await loadCards();
-    await loadRulesData();
+    try {
+        await Promise.all([loadZones(), loadNeighborhoods(), loadRailwayData(), loadCards(), loadRulesData()]);
+    } catch (error) {
+        // Zonder kaarten of geodata kan de app niet starten: zeg dat, in plaats van een leeg scherm
+        $('#panel').innerHTML = `<div class="pad"><h2 class="step-title">Laden lukt niet</h2>
+            <button class="btn btn-main" id="reload">Opnieuw proberen</button></div>`;
+        return;
+    }
 
     initializeMap();
     if (Game.restore()) {
@@ -305,7 +308,7 @@ function renderMapOverlay() {
     let zoneChip = '';
     if (zoneRuleOn()) {
         const pos = livePosition();
-        if (!pos) zoneChip = '<div class="map-chip zone-chip">Wacht op je GPS-positie</div>';
+        if (!pos) zoneChip = `<div class="map-chip zone-chip">${liveTrackingEnabled ? 'Wacht op je GPS-positie' : 'Live locatie staat uit'}</div>`;
         else if (isPointExcluded(pos.lat, pos.lng)) zoneChip = '<div class="map-chip zone-chip bad">Uitgesloten zone · geen taken hier</div>';
         else zoneChip = '<div class="map-chip zone-chip">Open zone · taken mogen</div>';
     }
@@ -339,7 +342,7 @@ function renderCards() {
     const group = (phase) => {
         const list = flop.filter(c => c.phase === phase);
         return `<section class="block"><h2 class="head"><i class="line-mark lm${phase}"></i><span style="white-space:nowrap">${PHASES[phase]}</span><span class="n">${list.length} in flop · ${Game.deckLeft(phase)} in deck</span></h2>
-            ${list.length ? `<div class="list">${list.map(c => `<button class="row" data-card="${c.id}">
+            ${list.length ? `<div class="list">${list.map(c => `<button class="row" data-card="${esc(c.id)}">
                 <div class="txt"><div class="q">${esc(c.question)}</div><div class="meta">${esc(c.task)}</div></div>${ARROW}</button>`).join('')}</div>`
                 : '<p class="why">Geen kaarten meer in deze fase.</p>'}</section>`;
     };
@@ -350,7 +353,7 @@ function renderCards() {
             <div class="list">${solved.map(s => {
                 const card = Game.card(s.cardId);
                 const meta = s.by === 'them' ? 'De tegenstander was eerst' : `Jullie · ${Game.answerText(card, s.answer)}`;
-                return `<button class="row done" data-card="${s.cardId}"><i class="by-mark ${s.by === 'them' ? 'by-them' : 'by-us'}" aria-label="${s.by === 'them' ? 'Opgelost door de tegenstander' : 'Opgelost door jullie'}"></i><div class="txt"><div class="q">${esc(card.question)}</div><div class="meta">${esc(meta)}</div></div>${ARROW}</button>`;
+                return `<button class="row done" data-card="${esc(s.cardId)}"><i class="by-mark ${s.by === 'them' ? 'by-them' : 'by-us'}" aria-label="${s.by === 'them' ? 'Opgelost door de tegenstander' : 'Opgelost door jullie'}"></i><div class="txt"><div class="q">${esc(card.question)}</div><div class="meta">${esc(meta)}</div></div>${ARROW}</button>`;
             }).join('')}</div></section>` : ''}
     </div>`;
 }
@@ -418,7 +421,7 @@ function cardSheet() {
         ${copier
             ? `<p class="why">Deze vraag werd gekopieerd met “${esc(copier.question)}”. Zet eerst die kaart terug in de flop.</p>`
             : `<p class="why">Zet de kaart terug in de flop. Het antwoord en de zone verdwijnen, en de kaart die in de plaats kwam gaat terug naar het deck.</p>
-               <button class="btn btn-quiet" data-reopen="${cardId}">Terug in de flop</button>`}</section>`;
+               <button class="btn btn-quiet" data-reopen="${esc(cardId)}">Terug in de flop</button>`}</section>`;
 }
 
 function cardSheetMain() {
@@ -428,8 +431,8 @@ function cardSheetMain() {
     const list = sheetNavList(card.id);
     const pos = list.indexOf(card.id);
     const nav = list.length > 1 && pos !== -1 ? `<div class="sheet-nav">
-            <button class="nav-btn" data-nav="${list[pos - 1] || ''}" ${pos === 0 ? 'disabled' : ''} aria-label="Vorige kaart">‹</button>
-            <button class="nav-btn" data-nav="${list[pos + 1] || ''}" ${pos === list.length - 1 ? 'disabled' : ''} aria-label="Volgende kaart">›</button></div>` : '';
+            <button class="nav-btn" data-nav="${esc(list[pos - 1] || '')}" ${pos === 0 ? 'disabled' : ''} aria-label="Vorige kaart">‹</button>
+            <button class="nav-btn" data-nav="${esc(list[pos + 1] || '')}" ${pos === list.length - 1 ? 'disabled' : ''} aria-label="Volgende kaart">›</button></div>` : '';
     const head = `<div class="sheet-head"><span class="phase"><i class="line-mark lm${card.phase}"></i>${PHASES[card.phase]}</span>${nav}<button class="close" data-close aria-label="Sluiten">×</button></div>
         ${sh.mode ? '' : `<h2 class="task">${esc(card.task)}</h2>`}
         <div class="ask"><div class="k">Vraag</div><div class="v">${esc(card.question)}</div></div>
@@ -454,7 +457,7 @@ function cardSheetMain() {
             }
             const intro = sh.mode === 'us' ? 'Welke vraag van de tegenstander kopiëren jullie?' : 'Welke van jullie vragen kopieert de tegenstander?';
             return head + `<div class="field"><span class="label">${intro}</span><div class="list">${list.map(c =>
-                `<button class="row" data-copy-pick="${c.id}"><div class="txt"><div class="q">${esc(c.question)}</div></div>${ARROW}</button>`).join('')}</div></div>${back}`;
+                `<button class="row" data-copy-pick="${esc(c.id)}"><div class="txt"><div class="q">${esc(c.question)}</div></div>${ARROW}</button>`).join('')}</div></div>${back}`;
         }
         const copied = Game.card(sh.copyId);
         const chosen = `<div class="ask"><div class="k">Gekopieerde vraag</div><div class="v">${esc(copied.question)}</div></div>`;
@@ -778,12 +781,14 @@ async function wizardGps() {
     try {
         const location = await getCurrentLocation();
         w.gpsBusy = false;
+        if (ui.screen !== 'wizard' || ui.wizard !== w || w.step !== 2) return;
         setWizardLocation(location, location.accuracy);
         const sheet = $('.sheet');
         centerOn([location.lat, location.lng], 17, sheet && !isDesktop() ? sheet.offsetHeight : 0);
     } catch (error) {
         w.gpsBusy = false;
         w.gpsError = 'GPS lukt niet. Tik op de kaart waar je fiets staat, of probeer opnieuw buiten.';
+        if (ui.screen !== 'wizard' || ui.wizard !== w || w.step !== 2) return;
         renderOverlay();
     }
 }
@@ -845,7 +850,21 @@ function showToast(text, undoable) {
     ui.undoable = undoable;
     ui.toastStart = Date.now();
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { ui.toast = null; ui.undoable = false; renderOverlay(); }, TOAST_MS);
+    toastTimer = setTimeout(hideToast, TOAST_MS);
+}
+
+/**
+ * Haal enkel de melding weg. Niet het hele onderblad opnieuw tekenen: dan verdwijnt wat je net
+ * intikte (coördinaten van de tegenstander, gekozen wijken) en klapt het toetsenbord dicht.
+ */
+function hideToast() {
+    ui.toast = null;
+    ui.undoable = false;
+    clearTimeout(toastTimer);
+    lastToast = null;
+    const toast = $('.toast');
+    if (toast) toast.remove();
+    document.documentElement.style.setProperty('--toast-h', '0px');
 }
 
 /**
@@ -1020,11 +1039,12 @@ function planChip() {
 document.addEventListener('click', (event) => {
     const t = event.target.closest('button, [data-close]');
     if (!t) return;
+    if (t.id === 'reload') { location.reload(); return; }
 
     // Tik op de kaart boven een kaartvenster: zelfde als "Groot op de kaart"
     if (t.classList.contains('scrim') && canShowBigMap()) { openBigMap(); return; }
     if (t.matches('[data-close]')) { closeSheet(); return; }
-    if (t.id === 'toast-close') { ui.toast = null; ui.undoable = false; clearTimeout(toastTimer); renderOverlay(); return; }
+    if (t.id === 'toast-close') { hideToast(); return; }
     if (t.id === 'undo') {
         if (Game.undo()) { showToast('Ongedaan gemaakt', false); showBikeOnMap(); render(); scheduleZoneUpdate(); }
         return;
@@ -1115,7 +1135,7 @@ document.addEventListener('click', (event) => {
     if (t.id === 'reset-no') { ui.confirmReset = false; renderPanel(); return; }
     if (t.id === 'reset-yes') {
         Game.reset();
-        Object.assign(ui, { screen: 'wizard', tab: 'cards', sheet: null, mapCtx: null, pin: null, confirmReset: false, wizard: newWizard() });
+        Object.assign(ui, { screen: 'wizard', tab: 'cards', sheet: null, returnSheet: null, plan: null, mapCtx: null, pin: null, confirmReset: false, importOpen: false, importError: null, wizard: newWizard() });
         ui.wizard.zoneLock = zoneRuleOn();
         clearCardContext(); setPinMarker(null); setBikeMarker(null);
         updateExclusionZones();
