@@ -77,7 +77,7 @@ async function api(request, env, url) {
     const code = String(parts[2] || '').toUpperCase();
     const action = parts[3];
     const actions = {
-        state: 'GET', join: 'POST', bike: 'POST', solve: 'POST', reopen: 'POST',
+        state: 'GET', join: 'POST', leave: 'POST', bike: 'POST', solve: 'POST', reopen: 'POST',
         found: 'POST', unfound: 'POST', confirm: 'POST', deny: 'POST', progress: 'POST'
     };
     if (!CODE_PATTERN.test(code)) return json(404, { error: 'Dit spel bestaat niet.' });
@@ -122,6 +122,7 @@ export class GameRoom extends DurableObject {
                 teams: [newTeam(), null],
                 solved: {},     // kaartnummer in het deck -> { by, at, copy }: gedeeld door beide teams
                 order: [],      // opgeloste kaarten in volgorde: daaruit volgt de flop
+                played: false,  // er werd ooit een kaart opgelost: de fietsen liggen vast
                 startedAt: null,        // beide fietsen verstopt: de klok loopt
                 found: [null, null],    // per team: "wij vonden jullie fiets" ({ at, position }), wacht op bevestiging
                 denied: [],             // ontkende vondsten: { by, v }
@@ -132,14 +133,14 @@ export class GameRoom extends DurableObject {
             return ok({ code, key: game.teams[0].key, team: 0 });
         }
         if (!game) return fail(404, 'Dit spel bestaat niet.');
-        // Een spel van een oudere versie van de server (enkel bij het testen) kan niet verder
-        if (!game.solved || !game.found) return fail(404, 'Dit spel bestaat niet.');
 
         const now = Date.now();
-        this.failedKeys = this.failedKeys.filter(t => now - t < 10 * 60 * 1000);
-        if (this.failedKeys.length > 30) return fail(429, 'Te veel pogingen. Probeer later opnieuw.');
         const team = key ? game.teams.findIndex(t => t && t.key === key) : -1;
         if (key && team < 0) {
+            // Gokken naar een sleutel afremmen. Een juiste sleutel blijft altijd werken: wie enkel de
+            // spelcode kent, mag het spel niet kunnen blokkeren voor de teams zelf.
+            this.failedKeys = this.failedKeys.filter(t => now - t < 10 * 60 * 1000);
+            if (this.failedKeys.length > 30) return fail(429, 'Te veel pogingen. Probeer later opnieuw.');
             this.failedKeys.push(now);
             return fail(403, 'Geen toegang tot dit spel.');
         }
@@ -147,8 +148,15 @@ export class GameRoom extends DurableObject {
         if (action === 'join') {
             // Met een teamsleutel: teamgenoot. Zonder: het tweede team, en dat kan maar één keer.
             if (team >= 0) return ok({ code: game.code, key, team });
-            if (game.teams[1]) return fail(409, 'Dit spel heeft al twee teams. Vraag je teamgenoot de teamlink.');
-            game.teams[1] = newTeam();
+            // Het ticket kiest het toestel zelf. Kwam het antwoord op "meedoen" nooit aan (slecht bereik),
+            // dan krijgt datzelfde toestel met datzelfde ticket zijn sleutel opnieuw. Niemand anders kent het.
+            const ticket = typeof body.ticket === 'string' && /^[A-Z0-9]{20}$/.test(body.ticket) ? body.ticket : null;
+            if (game.teams[1]) {
+                if (ticket && game.teams[1].ticket === ticket) return ok({ code: game.code, key: game.teams[1].key, team: 1 });
+                return fail(409, 'Dit spel heeft al twee teams. Vraag je teamgenoot de teamlink.');
+            }
+            if (game.ended) return fail(409, 'Het spel is gedaan.');
+            game.teams[1] = { ...newTeam(), ticket };
             await this.save(game);
             return ok({ code: game.code, key: game.teams[1].key, team: 1 });
         }
@@ -179,8 +187,18 @@ export class GameRoom extends DurableObject {
                 return ok({ v: game.v });
             }
 
+            case 'leave': {
+                // Per vergissing meegedaan als het tweede team (bv. een teamgenoot van het eerste team die
+                // de spelcode opende): zolang er geen fiets verstopt is, komt de plaats weer vrij
+                if (team !== 1 || game.teams[1].bike) return fail(409, 'Dit team speelt al mee.');
+                game.teams[1] = null;
+                this.seen[1] = 0;
+                await this.save(game);
+                return ok({ left: true });
+            }
+
             case 'bike': {
-                if (game.order.length) return fail(409, 'Het spel is al bezig: de fiets kan niet meer verplaatst worden.');
+                if (game.played || game.order.length) return fail(409, 'Het spel is al bezig: de fiets kan niet meer verplaatst worden.');
                 const loc = body.location || {};
                 if (!Number.isFinite(loc.lat) || !Number.isFinite(loc.lng) || !isWithinGameZone(loc.lat, loc.lng).valid) return fail(400, 'De fiets moet binnen het speelveld staan.');
                 const notes = (body.checklist && body.checklist.notes) || {};
@@ -210,6 +228,7 @@ export class GameRoom extends DurableObject {
                 if (!entry) {
                     game.solved[index] = { by: asker, at: now, ...filled.shared };
                     game.order.push(index);
+                    game.played = true;
                 } else if (team === asker || entry.copy === undefined) {
                     // De kaart lag er al uit: enkel aanvullen. Welke vraag gekopieerd werd, weet de vrager het best.
                     Object.assign(entry, filled.shared);
@@ -221,6 +240,9 @@ export class GameRoom extends DurableObject {
             case 'reopen': {
                 // Verkeerd gekozen: de kaart gaat bij beide teams terug in de flop
                 if (!entry) return fail(409, 'Deze kaart ligt al in de flop.');
+                // `at` = het oplossen dat dit toestel zag. Werd de kaart intussen teruggezet en opnieuw
+                // opgelost (bv. deze tik kwam een tweede keer aan), dan blijft dat nieuwe oplossen staan.
+                if (Number.isFinite(body.at) && body.at !== entry.at) return fail(409, 'Deze kaart werd intussen opnieuw opgelost.');
                 if (Object.values(game.solved).some(s => s.copy === index)) return fail(409, 'Deze vraag werd gekopieerd. Zet eerst die kaart terug in de flop.');
                 delete game.solved[index];
                 game.order = game.order.filter(i => i !== index);
@@ -280,16 +302,22 @@ export class GameRoom extends DurableObject {
         let target = card;
         let answer = mine ? body.answer : null;
         if (card.answerType === 'copyQuestion') {
-            const copy = mine && answer && answer.copy ? answer.copy.card : body.copy;
-            if (copy !== undefined && copy !== null) {
+            const inner = mine && answer && typeof answer === 'object' && answer.copy && typeof answer.copy === 'object' ? answer.copy : null;
+            const known = game.solved[index] ? game.solved[index].copy : undefined;
+            // Welke vraag gekopieerd werd: de vrager weet het best; anders wat al bekend was
+            const given = (mine ? [inner && inner.card, body.copy, known] : [known, body.copy]).find(c => c !== undefined && c !== null);
+            if (given !== undefined) {
                 // Kopiëren kan enkel een vraag die het andere team stelde, en elke vraag maar één keer
-                const source = Number.isInteger(copy) ? game.solved[copy] : undefined;
-                const used = Object.entries(game.solved).some(([i, s]) => Number(i) !== index && s.copy === copy);
-                if (!source || source.by === asker || deck[copy].answerType === 'copyQuestion' || used) return { error: 'Die vraag kan niet gekopieerd worden.' };
-                shared.copy = copy;
-                target = deck[copy];
+                const source = Number.isInteger(given) ? game.solved[given] : undefined;
+                const used = Object.entries(game.solved).some(([i, s]) => Number(i) !== index && s.copy === given);
+                if (!source || source.by === asker || deck[given].answerType === 'copyQuestion' || used) return { error: 'Die vraag kan niet gekopieerd worden.' };
+                shared.copy = given;
+                target = deck[given];
+            } else if (inner) {
+                // Een antwoord zonder te weten op welke vraag: daar kan de app geen zone mee tekenen
+                return { error: 'Kies eerst welke vraag gekopieerd werd.' };
             }
-            answer = answer && answer.copy ? answer.copy : null;
+            answer = inner;
         }
         if (mine && answer) {
             const clean = cleanAnswer(answer);

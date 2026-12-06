@@ -24,7 +24,7 @@ function askedCard(s) {
 
 function onlineStatusSuffix() {
     if (!Online.session) return '';
-    return Online.outdated ? ' · werk de app bij' : Online.gone ? ' · niet op de server' : Online.offline ? ' · geen verbinding' : '';
+    return Online.outdated ? ' · werk de app bij' : Online.gone ? ' · niet op de server' : Online.offline ? ' · geen verbinding' : Online.failed ? ' · herlaad de app' : '';
 }
 
 /** Is het spel gedaan? Geeft { winner: 'us' | 'them', at } of null */
@@ -173,7 +173,8 @@ function onServerView(view, previous, own = null) {
     // `own` = deze stand volgt op een tik hier (zie cardAction): die kaart krijgt de melding van die tik.
     const notes = [];
     const isOwn = (cardId) => !!own && own.cardId === cardId;
-    if (own && own.text) notes.push({ text: own.text });
+    if (own && own.reopened) notes.push({ text: `Kaart terug ${backWhere(own.cardId)}` });
+    else if (own && own.text) notes.push({ text: own.text });
     for (const s of Game.solved()) {
         if (isOwn(s.cardId)) continue;
         const card = Game.card(s.cardId);
@@ -193,7 +194,7 @@ function onServerView(view, previous, own = null) {
     }
     for (const cardId of solvedBefore.keys()) {
         const card = Game.card(cardId);
-        if (card && !Game.solvedOf(cardId) && !isOwn(cardId)) notes.push({ text: `Terug in de flop: ${card.question}` });
+        if (card && !Game.solvedOf(cardId) && !isOwn(cardId)) notes.push({ text: `Terug ${backWhere(cardId)}: ${card.question}` });
     }
     const drawn = Game.flop().filter(c => !flopBefore.has(c.id) && !solvedBefore.has(c.id));
     if (drawn.length) notes.push({ text: `nieuw: ${drawn.map(c => c.question).join(', ')}` });
@@ -221,7 +222,7 @@ function onServerView(view, previous, own = null) {
     if (fs) {
         const side = foundSide();
         if (fs.side && !side) ui.sheet = null;
-        else if (fs.side !== side) { fs.side = side; fs.error = null; }
+        else if (fs.side !== side) { fs.side = side; fs.error = null; fs.confirming = false; }
     }
 
     // Het open kaartvenster volgt de stand. Na een tik hier gaat het dicht (bij een nieuw stuk rood meteen
@@ -307,10 +308,17 @@ function foundSheet() {
     const off = sh.busy ? 'disabled' : '';
     if (view.found.them) {
         const distance = view.found.them.distance;
+        // Het einde kan niet teruggedraaid worden en dit venster opent vanzelf: daarom twee tikken,
+        // met de tweede op een andere plek dan de eerste
+        if (sh.confirming) {
+            return `${head}<h2 class="task">Zeker? Het spel is dan gedaan</h2>${error}
+                <p><strong>Beide teams zien dan elkaars fiets op de kaart.</strong></p>
+                <div class="pair"><button class="btn" id="found-back" ${off}>Terug</button><button class="btn btn-main" id="found-confirm" ${off}>Bevestig</button></div>`;
+        }
         return `${head}<h2 class="task">De tegenstander meldt dat ze je fiets vonden</h2>${error}
             <dl class="kv"><dt>Hun gsm</dt><dd>${distance === null ? 'positie onbekend' : `op ${formatMeters(distance)} van je fiets`}</dd></dl>
             <div class="field"><span class="label">Staan ze bij je fiets?</span>
-            <div class="pair"><button class="btn btn-main" id="found-confirm" ${off}>Ja · gevonden</button><button class="btn" id="found-deny" ${off}>Nee · ontken</button></div></div>`;
+            <div class="pair"><button class="btn btn-main" id="found-yes" ${off}>Ja · gevonden</button><button class="btn" id="found-deny" ${off}>Nee · ontken</button></div></div>`;
     }
     if (view.found.us) {
         return `${head}<h2 class="task">Gemeld aan de tegenstander</h2>${error}
@@ -460,6 +468,8 @@ async function hideBikeOnline(checklist) {
     renderPanel();
     try {
         await Online.act('bike', { location: { lat: w.location.lat, lng: w.location.lng }, checklist });
+        // De fiets is bewaard, maar dit toestel heeft een oudere versie: na het herladen sta je in het spel
+        if (Online.outdated) w.error = 'Je fiets is bewaard. De server heeft andere kaarten dan deze app: herlaad de app.';
     } catch (error) {
         w.error = error.message;
     }
@@ -577,7 +587,13 @@ function solveOnline(card, by, answer, text, toMap) {
 
 /** Verkeerd gekozen: de kaart gaat bij beide teams terug in de flop */
 function reopenOnline(cardId) {
-    cardAction('reopen', { card: deckIndexOf(cardId) }, { cardId, text: 'Kaart terug in de flop', toMap: false });
+    const s = Game.solvedOf(cardId);
+    cardAction('reopen', { card: deckIndexOf(cardId), at: s ? s.at : undefined }, { cardId, reopened: true, toMap: false });
+}
+
+/** Na meerdere keren terugzetten kan een kaart ook terug in het deck belanden: de flop is altijd de eerste 4 open kaarten per fase */
+function backWhere(cardId) {
+    return Game.flop().some(c => c.id === cardId) ? 'in de flop' : 'in het deck';
 }
 
 /**
@@ -687,6 +703,7 @@ document.addEventListener('click', (event) => {
     }
     if (t.id === 'end-share') { shareText(endSummary(), t); return; }
     if (t.id === 'found-claim') { claimFound(); return; }
+    if (t.id === 'found-yes' || t.id === 'found-back') { ui.sheet.confirming = t.id === 'found-yes'; ui.sheet.error = null; renderOverlay(); return; }
     if (t.id === 'found-undo' || t.id === 'found-confirm' || t.id === 'found-deny') {
         const action = { 'found-undo': 'unfound', 'found-confirm': 'confirm', 'found-deny': 'deny' }[t.id];
         onlineAction(() => Online.act(action));

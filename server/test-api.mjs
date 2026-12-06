@@ -7,6 +7,7 @@
 //   node server/test-api.mjs [adres]
 
 import { Answers, CardManager, getNeighborhoodAtLocation } from './engine.generated.js';
+import { choices, resolve } from './test-answers.mjs';
 
 const BASE = (process.argv[2] || 'http://localhost:8787').replace(/\/$/, '') + '/api';
 let checks = 0;
@@ -55,13 +56,39 @@ let a = (await call(0, 'GET', G + '/state')).data;
 assert(a.team === 0 && a.opponent.joined === false, 'team 1 ziet dat de tegenstander nog niet meedoet');
 assert(a.sig === Answers.deckSignature(new CardManager(code).deck), 'de server stuurt de vingerafdruk van zijn kaarten mee');
 
-const joined = await call(null, 'POST', G + '/join', {});
+// Iemand opent per vergissing de spelcode (bv. een teamgenoot van team 1): zolang er geen fiets verstopt is,
+// kan die de plaats weer vrijgeven
+const TICKET = 'TESTTICKET2345678ABC';
+const wrong = await call(null, 'POST', G + '/join', { ticket: 'VERGISSING2345678ABC' });
+assert(wrong.status === 200 && wrong.data.team === 1, 'iemand doet mee als tweede team');
+assert((await call(null, 'POST', G + '/join', { ticket: TICKET })).status === 409, 'het echte tweede team kan er dan niet bij');
+assert((await call(0, 'POST', G + '/leave', {})).status === 409, 'het eerste team kan zijn plaats niet vrijgeven');
+keys[1] = wrong.data.key;
+assert((await call(1, 'POST', G + '/leave', {})).status === 200, 'wie per vergissing meedeed, geeft de plaats vrij');
+assert((await call(1, 'GET', G + '/state')).status === 403, 'de sleutel van de vrijgegeven plaats werkt niet meer');
+assert((await call(0, 'GET', G + '/state')).data.opponent.joined === false, 'de plaats van het tweede team is weer vrij');
+
+const joined = await call(null, 'POST', G + '/join', { ticket: TICKET });
 assert(joined.status === 200 && joined.data.team === 1, 'tweede team doet mee met de spelcode');
 keys[1] = joined.data.key;
 assert(keys[0] !== keys[1], 'elk team heeft een eigen sleutel');
+assert(!JSON.stringify((await call(0, 'GET', G + '/state')).data).includes(TICKET), 'het ticket van het tweede team gaat nooit naar het eerste team');
+const again = await call(null, 'POST', G + '/join', { ticket: TICKET });
+assert(again.status === 200 && again.data.key === keys[1], 'zelfde toestel probeert opnieuw (antwoord ging verloren): zelfde sleutel');
 assert((await call(null, 'POST', G + '/join', {})).status === 409, 'een derde kan niet meedoen met enkel de spelcode');
+assert((await call(null, 'POST', G + '/join', { ticket: 'ANDERTICKET2345678AB' })).status === 409, 'ook niet met een ander ticket');
 const mate = await call(0, 'POST', G + '/join', {});
 assert(mate.status === 200 && mate.data.team === 0, 'teamgenoot doet mee met de teamsleutel');
+
+// Wie enkel de spelcode kent en sleutels gokt, wordt afgeremd, maar blokkeert de teams zelf niet
+let limited = 0;
+for (let n = 0; n < 40; n++) {
+    const guess = await fetch(BASE + G + '/state', { headers: { authorization: 'Bearer ' + 'B'.repeat(20) } });
+    if (guess.status === 429) limited++;
+    else assert(guess.status === 403, 'een foute sleutel wordt geweigerd');
+}
+assert(limited > 0, 'na veel foute sleutels remt de server het gokken af');
+assert((await call(0, 'GET', G + '/state')).status === 200 && (await call(1, 'GET', G + '/state')).status === 200, 'de teams zelf kunnen gewoon verder');
 
 // --- De flop zoals de app hem opbouwt uit de opgeloste kaarten (Game.applyView) ---
 const deck = new CardManager(code).deck;
@@ -95,15 +122,17 @@ assert((await call(0, 'POST', G + '/solve', { card: flopNow([])[0], by: 'them' }
 const hidden = await call(1, 'POST', G + '/bike', { location: SECRETS[1].bike, checklist: checklist(1) });
 assert(hidden.status === 200 && hidden.data.bike.lat === SECRETS[1].bike.lat && hidden.data.opponent.hidden, 'team 2 verstopt zijn fiets en ziet zijn eigen fiets terug');
 assert(Number.isFinite(hidden.data.startedAt) && Math.abs(hidden.data.now - hidden.data.startedAt) < 5000, 'beide fietsen verstopt: de klok loopt');
+assert((await call(1, 'POST', G + '/leave', {})).status === 409, 'met een verstopte fiets kan de plaats niet meer vrijgegeven worden');
+assert((await call(1, 'POST', G + '/bike', { location: SECRETS[1].bike, checklist: checklist(1) })).status === 200, 'de fiets nog eens sturen (antwoord ging verloren) mag zolang er geen kaart opgelost is');
 
 // --- Wat het team dat eerst was invult: het antwoord dat het in de chat kreeg ---
-// De test berekent dat antwoord met dezelfde code als de app van het andere team (Answers.resolve).
+// De test speelt zelf het andere team en berekent dat antwoord uit hun fiets (test-answers.mjs).
 const payloadFor = (team) => ({ position: SECRETS[team].seeker, wijk: 'Binnenstad', three: ['Binnenstad', 'Ledeberg', 'Dampoort'] });
 function answerFor(target, asker) {
     const hider = 1 - asker;
     const payload = payloadFor(asker);
-    const options = Answers.choices(target, SECRETS[hider].bike, payload);
-    const resolved = Answers.resolve(target, SECRETS[hider].bike, checklist(hider), payload, options ? options[options.length - 1] : undefined);
+    const options = choices(target, SECRETS[hider].bike, payload);
+    const resolved = resolve(target, SECRETS[hider].bike, checklist(hider), payload, options ? options[options.length - 1] : undefined);
     assert(!resolved.error, `de test kan het antwoord zelf berekenen (${resolved.error})`);
     return resolved.answer;
 }
@@ -139,10 +168,19 @@ assert((await call(0, 'POST', G + '/solve', { card: first, by: 'us', answer: { .
 assert((await state(0)).solved[0].answer.answer === other, 'het verbeterde antwoord is bewaard');
 
 // Verkeerd gekozen: terug in de flop, bij beide teams
-assert((await call(1, 'POST', G + '/reopen', { card: first })).status === 200, 'team 2 zet de kaart terug in de flop');
+const seenAt = (await state(1)).solved[0].at;
+assert((await call(1, 'POST', G + '/reopen', { card: first, at: seenAt })).status === 200, 'team 2 zet de kaart terug in de flop');
 [x, y] = await inSync([], 'na "terug in de flop"');
 assert(same(flopNow([]), flopNow(x.solved.map(s => s.i))) && flopNow([]).includes(first), 'de kaart ligt weer in de flop en de kaart die in de plaats kwam is weg');
-assert((await call(1, 'POST', G + '/reopen', { card: first })).status === 409, 'twee keer terugzetten kan niet');
+assert((await call(1, 'POST', G + '/reopen', { card: first, at: seenAt })).status === 409, 'twee keer terugzetten kan niet');
+assert((await call(0, 'POST', G + '/bike', { location: SECRETS[0].bike, checklist: checklist(0) })).status === 409, 'ook met alle kaarten terug in de flop ligt de fiets vast');
+// Dezelfde tik komt een tweede keer aan nadat het andere team de kaart opnieuw oploste: dat oplossen blijft staan
+await new Promise(resolve => setTimeout(resolve, 5));
+assert((await call(0, 'POST', G + '/solve', { card: first, by: 'us', answer: firstAnswer })).status === 200, 'team 1 lost de kaart opnieuw op');
+assert((await call(1, 'POST', G + '/reopen', { card: first, at: seenAt })).status === 409, 'een oude tik op "terug in de flop" maakt het nieuwe oplossen niet ongedaan');
+await inSync([first], 'na een oude tik');
+assert((await call(0, 'POST', G + '/reopen', { card: first })).status === 200, 'terugzetten zonder tijdstip kan ook');
+await inSync([], 'weer terug in de flop');
 
 const posCard = flopNow([]).find(i => Answers.needsPosition(deck[i]));
 if (posCard !== undefined) {
@@ -214,7 +252,13 @@ assert(remaining.every(i => deck[i].answerType === 'copyQuestion'), `alle kaarte
 {
     const copier = order.find(i => deck[i].answerType === 'copyQuestion');
     if (copier !== undefined) {
-        assert((await call(0, 'POST', G + '/reopen', { card: solvedBy['copy' + copier] })).status === 409, 'een gekopieerde vraag kan niet terug in de flop zolang de kopie bestaat');
+        const copied = solvedBy['copy' + copier], asker = solvedBy[copier];
+        assert((await call(0, 'POST', G + '/reopen', { card: copied })).status === 409, 'een gekopieerde vraag kan niet terug in de flop zolang de kopie bestaat');
+        // Een antwoord op de museumkaart wordt altijd nagekeken tegen de gekopieerde vraag, ook als die er niet bij staat
+        const nonsense = await call(asker, 'POST', G + '/solve', { card: copier, by: 'us', answer: { copy: { answer: 'Onzin' } } });
+        if (Answers.asksQuestion(deck[copied])) assert(nonsense.status === 400, 'een antwoord dat niet bij de gekopieerde vraag past, wordt geweigerd');
+        const kept = (await state(asker)).solved.find(s => s.i === copier);
+        assert(kept.copy === copied && kept.answer.answer !== 'Onzin', 'het eerdere antwoord blijft staan');
     }
 }
 

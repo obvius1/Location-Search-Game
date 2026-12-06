@@ -6,6 +6,9 @@
 const POSITION_TYPES = ['distanceFromBike', 'positionNS', 'positionEW', 'sameNeighborhood', 'theftCompare'];
 // Vragen die over de wijk van die positie gaan
 const WIJK_FROM_POSITION = ['sameNeighborhood', 'theftCompare'];
+// Stijgt als app en server anders met elkaar gaan praten: zit mee in de vingerafdruk (deckSignature),
+// zodat een toestel met een oude app in de cache "Werk de app bij" krijgt
+const PROTOCOL = 2;
 
 const PHOTO_QUESTIONS = [
     [/links/i, 'naar links', 'links'],
@@ -196,18 +199,19 @@ const Answers = {
         return { valid: three.filter(w => w !== own), own, ownInList: three.includes(own) };
     },
 
-    /* ===== Voor de server en de tests: een antwoord nakijken en berekenen ===== */
+    /* ===== Voor de server: zelfde kaarten, en een ingevuld antwoord nakijken ===== */
 
     /**
-     * Vingerafdruk van een deck. Verschilt die tussen app en server, dan heeft een van beide andere
-     * kaarten (een toestel met een oude versie): kaartnummers zouden dan naar andere vragen wijzen.
+     * Vingerafdruk van een deck (en van de afspraken tussen app en server, PROTOCOL). Verschilt die
+     * tussen app en server, dan heeft een van beide andere kaarten of een oudere versie:
+     * kaartnummers zouden dan naar andere vragen wijzen, of een vraag zou een andere zone geven.
      */
     deckSignature(deck) {
         let hash = 2166136261;
+        const add = (text) => { for (const ch of text) hash = Math.imul(hash ^ ch.codePointAt(0), 16777619) >>> 0; };
+        add(`protocol ${PROTOCOL}\n`);
         for (const card of deck) {
-            for (const ch of `${card.phase}|${card.answerType || ''}|${card.question}\n`) {
-                hash = Math.imul(hash ^ ch.codePointAt(0), 16777619) >>> 0;
-            }
+            add(`${card.phase}|${card.answerType || ''}|${card.question}|${card.radius ?? ''}|${card.distance ?? ''}|${card.poiType || ''}|${card.requiresAnswer === false ? 0 : 1}\n`);
         }
         return hash.toString(36);
     },
@@ -232,53 +236,5 @@ const Answers = {
             if (!Array.isArray(three) || three.length !== 3 || new Set(three).size !== 3 || !three.every(isWijk)) return 'Kies 3 verschillende wijken.';
         }
         return null;
-    },
-
-    /**
-     * Moet het team van de fiets zelf iets kiezen? Geeft de geldige keuzes, of null als het antwoord vastligt.
-     * (choices en resolve gebruiken enkel de tests nog: zij spelen het team dat antwoordt in de chat.)
-     */
-    choices(card, bike, payload) {
-        if (card.answerType === 'FurthestDistance') return this.hide(card, bike, null).valid.map(v => v[0]);
-        if (card.answerType === 'eliminateNeighborhood') return this.elim(bike, payload.three).valid;
-        return null;
-    },
-
-    /**
-     * Het antwoord op een vraag, in de vorm waarin de app het bewaart ({ answer, position, wijk, three }).
-     * @param choice - de keuze van het team van de fiets, bij vragen met choices()
-     * @returns { answer: {...} } of { error }
-     */
-    resolve(card, bike, checklist, payload, choice) {
-        const p = payload || {};
-        const invalid = this.validatePayload(card, p);
-        if (invalid) return { error: invalid };
-        const options = this.choices(card, bike, p);
-        if (options) {
-            if (!options.includes(choice)) return { error: 'Kies één van de geldige antwoorden.' };
-            return { answer: card.answerType === 'eliminateNeighborhood' ? { answer: choice, three: [...p.three] } : { answer: choice } };
-        }
-        const position = p.position ? { lat: p.position.lat, lng: p.position.lng } : undefined;
-        switch (card.answerType) {
-            case 'distanceFromBike':
-                return { answer: { answer: this.distance(bike, position, card.radius).yes ? 'Ja' : 'Nee', position } };
-            case 'positionNS':
-            case 'positionEW':
-            case 'sameNeighborhood':
-            case 'theftCompare': {
-                const r = this.position(card, bike, position);
-                if (r.error) return { error: r.error };
-                const answer = { answer: r.text, position };
-                if (this.wijkFromPosition(card)) answer.wijk = getNeighborhoodAtLocation(position.lat, position.lng).name;
-                return { answer };
-            }
-            case 'SameOrAdjacentNeighborhood':
-                return { answer: { answer: this.wijk(bike, p.wijk).yes ? 'Ja' : 'Nee', wijk: p.wijk } };
-        }
-        const info = this.hide(card, bike, checklist);
-        if (info.task) return { answer: {} };   // enkel een taak, geen vraag: er valt niets te antwoorden
-        if (info.kind !== 'big') return { error: info.text || 'Deze vraag kan niet beantwoord worden.' };
-        // Foto's gaan via de chat: daar is geen antwoord om door te geven
-        return { answer: info.photo ? {} : { answer: info.text } };
     }
 };

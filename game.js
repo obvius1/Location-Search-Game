@@ -47,7 +47,11 @@ const Game = {
     },
 
     saveCards() {
-        localStorage.setItem(CARD_MANAGER_KEY, JSON.stringify(this.cm.getState()));
+        try {
+            localStorage.setItem(CARD_MANAGER_KEY, JSON.stringify(this.cm.getState()));
+        } catch (error) {
+            console.warn('Kaartstand kon niet bewaard worden:', error);   // opslag vol of geblokkeerd: enkel deze sessie
+        }
     },
 
     reset() {
@@ -318,8 +322,15 @@ const Game = {
             // nog niet ingevuld (de tegenstander haalde de kaart al uit de flop), dan is er nog geen zone.
             if (s.by === 'us') {
                 const copy = s.answer.copy;
-                if (card.answerType === 'copyQuestion') { if (copy && copy.answer) this.applyZone(data, this.card(copy.cardId), copy, card.id); }
-                else if (this.asksQuestion(card) && s.answer.answer) this.applyZone(data, card, s.answer, card.id);
+                // Een antwoord waar geen zone van te maken valt, mag de flop nooit tegenhouden: dan geen zone
+                try {
+                    if (card.answerType === 'copyQuestion') { if (copy && copy.answer) this.applyZone(data, this.card(copy.cardId), copy, card.id); }
+                    else if (this.asksQuestion(card) && s.answer.answer) this.applyZone(data, card, s.answer, card.id);
+                } catch (error) {
+                    console.warn('Geen zone voor kaart', s.cardId, error);
+                    data.cardAnswers = data.cardAnswers.filter(a => a.cardId !== card.id);
+                    data.exclusionZones = data.exclusionZones.filter(z => z.cardId !== card.id);
+                }
             }
             // Zelfde regels als flop() op de server, zodat app en server altijd dezelfde flop hebben
             const slot = cm.flop.findIndex(c => c.id === s.cardId);

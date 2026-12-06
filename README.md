@@ -113,6 +113,7 @@ gent-location-game/
 │   ├── worker.js           # Spelserver (Cloudflare Worker + Durable Object per spel)
 │   ├── build.mjs           # Bundelt de spelcode en data van de app voor de server
 │   ├── test-engine.mjs     # Test van de gedeelde spelcode
+│   ├── test-answers.mjs    # Enkel voor de tests: het antwoord van een team, berekend uit zijn fiets
 │   └── test-api.mjs        # Test van de server: volledig spel met twee teams
 ├── wrangler.jsonc          # Cloudflare-configuratie
 └── package.json            # Enkel voor de server (wrangler)

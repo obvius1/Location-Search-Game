@@ -4,6 +4,7 @@
 //   npm test
 
 import { Answers, CardManager, CITY_NEIGHBORHOODS, GAME_RADIUS, LOCATIONS, isWithinGameZone } from './engine.generated.js';
+import { choices as choicesFor, resolve } from './test-answers.mjs';
 
 let checks = 0;
 const assert = (condition, message) => { checks++; if (!condition) throw new Error('FOUT: ' + message); };
@@ -41,15 +42,15 @@ for (let n = 0; n < 400; n++) {
     for (const card of manager.deck) {
         if (card.answerType === 'copyQuestion') continue;
         const invalid = Answers.validatePayload(card, payload);
-        const choices = invalid ? null : Answers.choices(card, bike, payload);
+        const choices = invalid ? null : choicesFor(card, bike, payload);
         if (choices) assert(choices.length > 0, `er is altijd minstens één geldige keuze (${card.answerType})`);
-        const result = Answers.resolve(card, bike, checklist, payload, choices ? pick(choices) : undefined);
+        const result = resolve(card, bike, checklist, payload, choices ? pick(choices) : undefined);
         // Enige geldige reden om niet te antwoorden: de positie van de zoekers ligt in geen enkele wijk
         if (result.error) { assert(result.error === invalid, `${card.answerType || card.question}: ${result.error}`); continue; }
         answered++;
         const options = Answers.options(card);
         if (options && result.answer.answer) assert(options.includes(result.answer.answer), `${card.answerType}: "${result.answer.answer}" is één van de antwoordknoppen`);
-        if (choices) assert(Answers.resolve(card, bike, checklist, payload, 'onzin').error, 'een keuze buiten de lijst wordt geweigerd');
+        if (choices) assert(resolve(card, bike, checklist, payload, 'onzin').error, 'een keuze buiten de lijst wordt geweigerd');
     }
 }
 

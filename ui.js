@@ -13,7 +13,7 @@ const ui = {
     sheet: null,            // { type: 'card', cardId, mode, copyId, wijk, three, position } of { type: 'coords' | 'tour' | 'found' | 'end' }
     toast: null,
     undoable: false,
-    toastAction: null,      // tik op de melding opent iets: { card, while } of { open: 'found' }
+    toastAction: null,      // tik op de melding opent iets: { card } of { open: 'found' }
     toastSticky: false,     // blijft staan tot je ze wegtikt (iets waar jullie op moeten antwoorden)
     legend: false,
     mapCtx: null,           // context op de grote kaart: { cardId, extra, title }
@@ -52,6 +52,24 @@ function parseCoords(text) {
 }
 function livePosition() {
     return currentLiveLat != null ? { lat: currentLiveLat, lng: currentLiveLng } : null;
+}
+
+/*
+ * De positie die je voor een kaart doorstuurde (gekopieerd, via GPS of zelf ingetikt), onthouden op dit
+ * toestel. Het antwoord van de tegenstander gaat over die plek, ook als je intussen verder gewandeld bent.
+ */
+const SENT_POS_KEY = 'sentPositions';
+function sentPositions() {
+    try {
+        const saved = JSON.parse(localStorage.getItem(SENT_POS_KEY));
+        return saved && saved.seed === Game.data().seed ? saved.positions : {};
+    } catch { return {}; }
+}
+function rememberSentPos(cardId, text) {
+    if (!parseCoords(text)) return;
+    const positions = sentPositions();
+    positions[cardId] = text;
+    try { localStorage.setItem(SENT_POS_KEY, JSON.stringify({ seed: Game.data().seed, positions })); } catch { /* enkel deze sessie */ }
 }
 function livePref() {
     try { return localStorage.getItem(LIVE_KEY) !== 'false'; } catch { return true; }
@@ -390,7 +408,10 @@ function openCard(cardId) {
     if (ui.toastAction && ui.toastAction.card === cardId) hideToast();
     const s = Game.solvedOf(cardId);
     const answer = s ? (s.answer.copy || s.answer) : {};
-    const pos = answer.position || livePosition();
+    // Positie bij de vraag: wat al bij het antwoord staat, anders wat je voor deze kaart doorstuurde.
+    // De positie van de gsm nu enkel zolang de kaart in de flop ligt: is ze er al uit (de tegenstander
+    // antwoordde al), dan sta je misschien niet meer waar je de vraag stelde, en dat geeft een foute zone.
+    const pos = answer.position || parseCoords(sentPositions()[cardId]) || (s ? null : livePosition());
     ui.sheet = {
         type: 'card', cardId, mode: s ? s.by : null, solved: !!s,
         copyId: s && s.answer.copy ? s.answer.copy.cardId : null,
@@ -561,7 +582,7 @@ function seekControls(card, current) {
     let extra = '';
     let options = Game.answerOptions(card);
     if (Game.needsPosition(card)) {
-        extra = `<div class="field"><label for="seek-pos">Jouw positie (stuur door naar de tegenstander)</label>
+        extra = `<div class="field"><label for="seek-pos">${Game.solvedOf(sh.cardId) ? 'De positie die jullie doorstuurden' : 'Jouw positie (stuur door naar de tegenstander)'}</label>
             <div class="inline"><input class="input mono" id="seek-pos" value="${esc(sh.position)}" placeholder="51.0543, 3.7234" inputmode="decimal"><button class="btn" id="copy-seek-pos">Kopieer</button></div>
             <button class="link" id="seek-gps" ${sh.gpsBusy ? 'disabled' : ''}>${sh.gpsBusy ? 'GPS zoeken…' : 'Gebruik mijn GPS'}</button>
             ${canShowBigMap() ? '<button class="link" id="plan-pos">Probeer een plek op de kaart</button>' : ''}
@@ -1046,7 +1067,7 @@ async function sheetGps() {
     renderOverlay();
     try {
         const here = await getCurrentLocation();
-        if (ui.sheet === sh) { sh.position = fmtCoord(here); showSheetContext(); }
+        if (ui.sheet === sh) { sh.position = fmtCoord(here); rememberSentPos(sh.cardId, sh.position); showSheetContext(); }
     } catch {
         sh.error = 'GPS lukt niet. Vul je positie zelf in.';
     }
@@ -1172,7 +1193,7 @@ document.addEventListener('click', (event) => {
     if (t.dataset.open === 'tour') { ui.sheet = { type: 'tour', step: 0 }; render(); return; }
     if (t.dataset.tour !== undefined) { ui.sheet.step = +t.dataset.tour; renderOverlay(); $('.sheet').scrollTop = 0; return; }
     if (t.dataset.copyText) { copyText(t.dataset.copyText, t); return; }
-    if (t.id === 'copy-seek-pos') { copyText($('#seek-pos').value, t); return; }
+    if (t.id === 'copy-seek-pos') { rememberSentPos(ui.sheet.cardId, $('#seek-pos').value); copyText($('#seek-pos').value, t); return; }
 
     // Kaarten
     if (t.dataset.card) { openCard(t.dataset.card); render(); fitAboveSheet(); return; }
@@ -1307,7 +1328,7 @@ document.addEventListener('input', (event) => {
     }
     if (t.id === 'check-pos') { updateCheckOutput(); return; }
     if (t.id === 'seek-pos') {
-        ui.sheet.position = t.value; ui.sheet.error = null; showSheetContext();
+        ui.sheet.position = t.value; ui.sheet.error = null; rememberSentPos(ui.sheet.cardId, t.value); showSheetContext();
         const info = $('#seek-wijk-info');
         if (info) info.innerHTML = seekWijkInfo(sheetTarget());
         return;
