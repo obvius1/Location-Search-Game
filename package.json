@@ -1,0 +1,16 @@
+{
+  "name": "jet-lag-gent",
+  "private": true,
+  "type": "module",
+  "description": "Jet Lag Gent: de app (statische bestanden) en de spelserver (Cloudflare Worker)",
+  "scripts": {
+    "build": "node server/build.mjs",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "test": "node server/build.mjs && node server/test-engine.mjs",
+    "test:api": "node server/test-api.mjs"
+  },
+  "devDependencies": {
+    "wrangler": "^4"
+  }
+}

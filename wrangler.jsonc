@@ -1,0 +1,18 @@
+// Cloudflare Worker: serveert de app (statische bestanden) en de spelserver (/api/*).
+// Lokaal draaien: npm run dev. Online zetten: npm run deploy.
+{
+  "name": "jet-lag-gent",
+  "main": "server/worker.js",
+  "compatibility_date": "2025-10-01",
+  "build": { "command": "node server/build.mjs" },
+  "assets": {
+    "directory": ".",
+    "binding": "ASSETS",
+    // Enkel /api/* gaat naar de servercode; de app zelf wordt rechtstreeks geserveerd (gratis en onbeperkt)
+    "run_worker_first": ["/api/*"]
+  },
+  "durable_objects": {
+    "bindings": [{ "name": "GAMES", "class_name": "GameRoom" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["GameRoom"] }]
+}

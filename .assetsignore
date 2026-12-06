@@ -1,0 +1,13 @@
+# Wat niet bij de app hoort, wordt niet als statisch bestand geserveerd
+node_modules
+.wrangler
+.git
+.github
+.claude
+server
+package.json
+package-lock.json
+wrangler.jsonc
+.assetsignore
+.gitignore
+*.md

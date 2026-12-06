@@ -22,131 +22,60 @@ let POI_COLLECTIONS = {};
 // Fietsdiefstallen per wijk (één jaar) - wordt geladen vanuit geo-data.json
 let BIKE_THEFTS = {};
 
-/**
- * Laadt alle geografische data vanuit geo-data.json
- */
+/* ===== Geodata instellen =====
+   De app haalt de bestanden op met fetch (load...); de server geeft ze rechtstreeks door (set...). */
+
+const toPoints = (coords) => coords.map(coord => ({ lng: coord[0], lat: coord[1] }));   // GeoJSON is [lng, lat]
+
+/** Inhoud van geo-data.json: locaties, R40, Leie-Scheldelijn, POI's, fietsdiefstallen */
+function setGeoData(data) {
+    LOCATIONS = data.locations || {};
+    const r40Feature = data.features.find(f => f.properties.name === 'R40 Binnenring Gent');
+    R40_POLYGON = r40Feature ? toPoints(r40Feature.geometry.coordinates[0]) : [];
+    const leieScheldeFeature = data.features.find(f => f.properties.name === 'Leie-Scheldelijn');
+    LEIE_SCHELDE_LINE = leieScheldeFeature ? toPoints(leieScheldeFeature.geometry.coordinates) : [];
+    POI_COLLECTIONS = data.poi_collections || {};
+    BIKE_THEFTS = (data.bike_thefts && data.bike_thefts.per_neighborhood) || {};
+}
+
+/** Inhoud van de twee spoorlijnbestanden: de lijn zelf en de zone van 800 m aan elke kant */
+function setRailwayData(lineData, bufferData) {
+    const lineFeature = lineData && lineData.features[0];
+    RAILWAY_LINE = lineFeature ? toPoints(lineFeature.geometry.coordinates) : [];
+    const bufferFeature = bufferData && bufferData.features.find(f => f.properties.name === 'Track Buffer Zone');
+    RAILWAY_BUFFER = bufferFeature ? toPoints(bufferFeature.geometry.coordinates[0]) : [];
+}
+
+/** Inhoud van stadswijken-gent.geojson */
+function setNeighborhoods(data) {
+    CITY_NEIGHBORHOODS = data.features.map(feature => ({
+        name: feature.properties.wijk,
+        nummer: feature.properties.wijknr,
+        polygon: toPoints(feature.geometry.coordinates[0]),
+        geojson: feature  // Bewaar origineel voor Leaflet
+    }));
+}
+
+async function fetchJson(url) {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`);
+    return response.json();
+}
+
 async function loadZones() {
-    try {
-        const response = await fetch('./data/geo-data.json');
-        if (!response.ok) {
-            throw new Error(`HTTP error! status: ${response.status}`);
-        }
-        const data = await response.json();
-        
-        // Laad locations
-        if (data.locations) {
-            LOCATIONS = data.locations;
-        }
-        
-        // Converteer GeoJSON coordinaten naar ons formaat
-        // GeoJSON gebruikt [lng, lat], wij gebruiken {lat, lng}
-        
-        // Laad R40 Polygon
-        const r40Feature = data.features.find(f => f.properties.name === 'R40 Binnenring Gent');
-        if (r40Feature && r40Feature.geometry.coordinates[0]) {
-            R40_POLYGON = r40Feature.geometry.coordinates[0].map(coord => ({
-                lng: coord[0],
-                lat: coord[1]
-            }));
-        }
-        
-        // Laad Leie-Schelde LineString
-        const leieScheldeFeature = data.features.find(f => f.properties.name === 'Leie-Scheldelijn');
-        if (leieScheldeFeature && leieScheldeFeature.geometry.coordinates) {
-            LEIE_SCHELDE_LINE = leieScheldeFeature.geometry.coordinates.map(coord => ({
-                lng: coord[0],
-                lat: coord[1]
-            }));
-        }
-        
-        // Laad POI Collections (bijv. libraries)
-        if (data.poi_collections) {
-            POI_COLLECTIONS = data.poi_collections;
-        }
-
-        // Fietsdiefstallen per wijk (voor de fietsdiefstal-vraag)
-        if (data.bike_thefts) {
-            BIKE_THEFTS = data.bike_thefts.per_neighborhood || {};
-        }
-        
-        return data;
-    } catch (error) {
-        console.error('Fout bij laden geografische data:', error);
-        LOCATIONS = {};
-        R40_POLYGON = [];
-        LEIE_SCHELDE_LINE = [];
-        throw error;
-    }
+    setGeoData(await fetchJson('./data/geo-data.json'));
 }
 
-/**
- * Laadt de spoorlijn Oostende-Antwerpen data
- */
 async function loadRailwayData() {
-    try {
-        // Laad de spoorlijn (lijn)
-        const lineResponse = await fetch('./data/Oostende-Antwerpen-Spoorlijn.geojson');
-        if (lineResponse.ok) {
-            const lineData = await lineResponse.json();
-            const lineFeature = lineData.features[0];
-            if (lineFeature && lineFeature.geometry.coordinates) {
-                RAILWAY_LINE = lineFeature.geometry.coordinates.map(coord => ({
-                    lng: coord[0],
-                    lat: coord[1]
-                }));
-            }
-        }
-        
-        // Laad de buffer zone (800 m aan elke kant van de lijn)
-        const bufferResponse = await fetch('./data/Oostende-Antwerpen-Spoorlijn-Buffer.geojson');
-        if (bufferResponse.ok) {
-            const bufferData = await bufferResponse.json();
-            const bufferFeature = bufferData.features.find(f => f.properties.name === 'Track Buffer Zone');
-            if (bufferFeature && bufferFeature.geometry.coordinates[0]) {
-                RAILWAY_BUFFER = bufferFeature.geometry.coordinates[0].map(coord => ({
-                    lng: coord[0],
-                    lat: coord[1]
-                }));
-            }
-        }
-        
-        return { line: RAILWAY_LINE, buffer: RAILWAY_BUFFER };
-    } catch (error) {
-        console.error('Fout bij laden spoorlijn data:', error);
-        RAILWAY_LINE = [];
-        RAILWAY_BUFFER = [];
-        throw error;
-    }
+    const [line, buffer] = await Promise.all([
+        fetchJson('./data/Oostende-Antwerpen-Spoorlijn.geojson'),
+        fetchJson('./data/Oostende-Antwerpen-Spoorlijn-Buffer.geojson')
+    ]);
+    setRailwayData(line, buffer);
 }
 
-/**
- * Laadt alle stadswijken vanuit stadswijken-gent.geojson
- */
 async function loadNeighborhoods() {
-    try {
-        const response = await fetch('./data/stadswijken-gent.geojson');
-        if (!response.ok) {
-            throw new Error(`HTTP error! status: ${response.status}`);
-        }
-        const data = await response.json();
-        
-        // Converteer GeoJSON features naar ons formaat
-        CITY_NEIGHBORHOODS = data.features.map(feature => ({
-            name: feature.properties.wijk,
-            nummer: feature.properties.wijknr,
-            polygon: feature.geometry.coordinates[0].map(coord => ({
-                lng: coord[0],
-                lat: coord[1]
-            })),
-            geojson: feature  // Bewaar origineel voor Leaflet
-        }));
-        
-        return CITY_NEIGHBORHOODS;
-    } catch (error) {
-        console.error('Fout bij laden stadswijken:', error);
-        CITY_NEIGHBORHOODS = [];
-        throw error;
-    }
+    setNeighborhoods(await fetchJson('./data/stadswijken-gent.geojson'));
 }
 
 /**

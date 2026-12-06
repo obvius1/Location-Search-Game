@@ -18,3 +18,8 @@ Thumbs.db
 # Lokale Claude Code-instellingen
 .claude/settings.local.json
 .claude/launch.json
+
+# Server (Cloudflare Worker)
+node_modules/
+.wrangler/
+server/engine.generated.js

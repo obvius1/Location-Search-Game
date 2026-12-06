@@ -4,19 +4,7 @@
 const CARD_MANAGER_KEY = 'cardManagerState';
 const SHOW_BIKE_KEY = 'showBike';
 
-// Vragen waarbij de zoekers hun eigen positie meegeven
-const POSITION_TYPES = ['distanceFromBike', 'positionNS', 'positionEW', 'sameNeighborhood', 'theftCompare'];
-// Vragen die over de wijk van die positie gaan
-const WIJK_FROM_POSITION = ['sameNeighborhood', 'theftCompare'];
-
-const PHOTO_QUESTIONS = [
-    [/links/i, 'naar links', 'links'],
-    [/rechts/i, 'naar rechts', 'rechts'],
-    [/voor|voren/i, 'naar voren', 'voren'],
-    [/achter/i, 'naar achteren', 'achteren'],
-    [/onder|beneden/i, 'naar beneden', 'beneden'],
-    [/gebouw/i, 'van het dichtstbijzijnde gebouw', 'gebouw']
-];
+// De antwoorden zelf (wat je zegt over een fiets) staan in answers.js: die code deelt de app met de server.
 
 const Game = {
     cm: null,
@@ -92,51 +80,16 @@ const Game = {
 
     /* ===== Antwoorden als jullie eerst waren ===== */
 
-    /**
-     * Antwoordkeuzes voor een kaart (null = geen keuzes: taakkaart, wijk- of eliminatiekaart)
-     */
-    answerOptions(card) {
-        switch (card.answerType) {
-            case 'r40':
-            case 'leie-schelde':
-            case 'proximity':
-            case 'dampoort':
-            case 'watersportbaan':
-            case 'bufferLine':
-                return getAnswerButtonsForQuestion(card.question);
-            case 'radiusProximity':
-            case 'distanceFromBike':
-            case 'SameOrAdjacentNeighborhood':
-            case 'edgeDistance':
-            case 'sameNeighborhood':
-            case 'theftCompare':
-                return ['Ja', 'Nee'];
-            case 'positionNS':
-                return ['Ten noorden', 'Ten zuiden'];
-            case 'positionEW':
-                return ['Ten oosten', 'Ten westen'];
-            case 'FurthestDistance':
-                return getPOIsByType(card.poiType || 'colruyts').map(p => p.name);
-            default:
-                return null;
-        }
-    },
-
+    /** Antwoordkeuzes voor een kaart (null = geen keuzes: taakkaart, wijk- of eliminatiekaart) */
+    answerOptions(card) { return Answers.options(card); },
     /** Moeten de zoekers hun positie meegeven bij deze vraag? */
-    needsPosition(card) { return POSITION_TYPES.includes(card.answerType); },
+    needsPosition(card) { return Answers.needsPosition(card); },
     /** Gaat de vraag over de wijk van die positie? */
-    wijkFromPosition(card) { return WIJK_FROM_POSITION.includes(card.answerType); },
-
+    wijkFromPosition(card) { return Answers.wijkFromPosition(card); },
     /** Wijken met meer fietsdiefstallen dan de gegeven wijk */
-    wijkenWithMoreThefts(wijk) {
-        const mine = BIKE_THEFTS[wijk];
-        return Object.keys(BIKE_THEFTS).filter(n => BIKE_THEFTS[n] > mine);
-    },
-
+    wijkenWithMoreThefts(wijk) { return Answers.wijkenWithMoreThefts(wijk); },
     /** Kaart die zones oplevert zodra de tegenstander antwoordt */
-    asksQuestion(card) {
-        return card.requiresAnswer !== false && card.answerType !== 'copyQuestion';
-    },
+    asksQuestion(card) { return Answers.asksQuestion(card); },
 
     /**
      * Schrijf de zone van een antwoord weg (vervangt een eerdere zone van dezelfde kaart)
@@ -334,6 +287,50 @@ const Game = {
         this.lastAction = before;
     },
 
+    /* ===== Spelen met de server ===== */
+
+    /**
+     * Neem de stand van de spelserver over. De server is de baas: opgeloste kaarten, de flop en de
+     * zones worden telkens opnieuw opgebouwd uit wat hij stuurt (zie view() in server/worker.js).
+     * @returns true als de zones op de kaart veranderd zijn
+     */
+    applyView(view) {
+        const old = loadGameData();
+        const cm = new CardManager(view.code);
+        const deck = cm.deck;
+        // De server telt kaarten in het deck; de app werkt met kaart-ID's
+        const local = (answer) => {
+            if (!answer || !answer.copy) return answer || {};
+            const { card, ...rest } = answer.copy;
+            return { copy: { cardId: deck[card].id, ...rest } };
+        };
+        const solved = view.solved.filter(s => deck[s.i]).map(s => ({ cardId: deck[s.i].id, by: s.by, answer: local(s.answer) }));
+
+        this.cm = cm;
+        const data = {
+            ...defaultGameData,
+            seed: view.code, location: view.bike, checklist: view.checklist || { photos: {}, notes: {} },
+            cardAnswers: [], exclusionZones: [], solved, gameStarted: true
+        };
+        for (const s of solved) {
+            const card = this.card(s.cardId);
+            // Zelfde regels als bij solve(): enkel jullie eigen vragen geven een zone
+            if (s.by === 'us') {
+                if (card.answerType === 'copyQuestion' && s.answer.copy) this.applyZone(data, this.card(s.answer.copy.cardId), s.answer.copy, card.id);
+                else if (this.asksQuestion(card)) this.applyZone(data, card, s.answer, card.id);
+            }
+            const slot = cm.flop.findIndex(c => c.id === s.cardId);
+            if (slot !== -1) cm.discardCard(slot);
+        }
+        const zones = (d) => JSON.stringify([d.cardAnswers || [], d.exclusionZones || []]);
+        const changed = old.seed !== data.seed || zones(old) !== zones(data);
+        saveGameData(data);
+        saveGameRules({ ...loadGameRules(), zoneLockEnabled: view.zoneLock });
+        this.saveCards();
+        this.lastAction = null;
+        return changed;
+    },
+
     /** Vragen die je kan kopiëren: wat de tegenstander jullie vroeg (us) of wat jullie hen vroegen (them) */
     copyCandidates(by) {
         const solved = this.solved();
@@ -360,143 +357,14 @@ const Game = {
 
     /* ===== Jij antwoordt (de tegenstander was eerst) ===== */
 
-    /**
-     * Wat jij moet antwoorden over je eigen fiets
-     * @returns { kind, ... } voor de UI
-     */
-    hideAnswer(card) {
-        const bike = this.bike();
-        if (!bike) return { kind: 'text', text: 'Geen fietslocatie ingesteld.' };
-        const checks = performAllChecks(bike.lat, bike.lng).checks || {};
-        const near = (type) => getPOIsByType(type)
-            .map(p => ({ name: p.name, d: calculateDistance(bike.lat, bike.lng, p.lat, p.lng) }))
-            .sort((a, b) => a.d - b.d);
-
-        switch (card.answerType) {
-            case 'r40': return { kind: 'big', text: checks.r40.answer, why: checks.r40.inside ? 'Je fiets staat binnen de ring.' : 'Je fiets staat buiten de ring.' };
-            case 'leie-schelde': return { kind: 'big', text: checks.leieSchelde.answer };
-            case 'dampoort': return { kind: 'big', text: checks.dampoort.answer };
-            case 'watersportbaan': return { kind: 'big', text: checks.watersportbaan.answer };
-            case 'bufferLine': return { kind: 'big', text: checks.railwayBuffer.answer, tone: checks.railwayBuffer.inside ? 'yes' : 'no' };
-            case 'proximity': {
-                const w = checks.webaIkea;
-                return { kind: 'big', text: w.answer, why: `Weba op ${formatMeters(w.distanceWeba)}, IKEA op ${formatMeters(w.distanceIkea)}.` };
-            }
-            case 'radiusProximity': {
-                const [closest] = near(card.poiType);
-                const yes = closest && closest.d <= card.radius;
-                return { kind: 'big', text: yes ? 'Ja' : 'Nee', tone: yes ? 'yes' : 'no', why: closest ? `Dichtste: ${closest.name} op ${formatMeters(closest.d)}.` : '' };
-            }
-            case 'FurthestDistance': {
-                const [closest, ...rest] = near(card.poiType || 'colruyts');
-                return { kind: 'valid', label: 'Noem één van deze', valid: rest.map(p => [p.name, formatMeters(p.d)]), invalid: closest ? [[closest.name, `dichtste · ${formatMeters(closest.d)}`]] : [] };
-            }
-            case 'distanceFromBike': return { kind: 'distance', radius: card.radius };
-            case 'SameOrAdjacentNeighborhood': return { kind: 'wijk' };
-            case 'eliminateNeighborhood': return { kind: 'elim' };
-            case 'copyQuestion': return { kind: 'copy' };
-            case 'positionNS':
-            case 'positionEW':
-            case 'sameNeighborhood':
-            case 'theftCompare':
-                return { kind: 'coords' };
-            case 'edgeDistance': {
-                const toEdge = GAME_RADIUS - calculateDistance(LOCATIONS.center.lat, LOCATIONS.center.lng, bike.lat, bike.lng);
-                const yes = toEdge < card.distance;
-                return { kind: 'big', text: yes ? 'Ja' : 'Nee', tone: yes ? 'yes' : 'no', why: `Je fiets staat op ${formatMeters(Math.max(0, toEdge))} van de rand. De grens is ${formatMeters(card.distance)}.` };
-            }
-        }
-
-        // Kaarten zonder vraag: antwoord uit de checklist
-        const q = card.question || '';
-        const notes = this.checklist().notes || {};
-        if (/eenrichting/i.test(q)) return { kind: 'big', text: notes.eenrichting || '?', tone: notes.eenrichting === 'Ja' ? 'yes' : 'no', why: 'Zo ingevuld bij het verstoppen.' };
-        if (/boom/i.test(q)) return { kind: 'big', text: notes.boom || '?', tone: notes.boom === 'Ja' ? 'yes' : 'no', why: 'Zo ingevuld bij het verstoppen.' };
-        if (/straatnaam/i.test(q)) {
-            const name = notes.straat || '';
-            return { kind: 'big', text: `${name.length} tekens`, why: `“${name}”, spaties en leestekens meegeteld.` };
-        }
-        if (/foto/i.test(q)) {
-            const photo = PHOTO_QUESTIONS.find(([re]) => re.test(q));
-            return { kind: 'big', small: true, text: `Stuur je foto ${photo ? photo[1] : ''}`.trim(), why: 'Die nam je bij het verstoppen. Je vindt hem in je galerij.' };
-        }
-        return { kind: 'text', text: 'Stuur het bewijs van de taak door.' };
-    },
-
+    /** Wat jij moet antwoorden over je eigen fiets: { kind, ... } voor de UI (zie Answers.hide) */
+    hideAnswer(card) { return Answers.hide(card, this.bike(), this.checklist()); },
     /** Afstandsvraag: staat je fiets binnen de straal van hun positie? */
-    distanceAnswer(position, radius) {
-        const bike = this.bike();
-        const d = calculateDistance(position.lat, position.lng, bike.lat, bike.lng);
-        return { yes: d <= radius, distance: d };
-    },
-
-    /**
-     * Antwoord over je fiets op basis van de positie die de tegenstander doorstuurt
-     * @returns { text, tone, why } of { error }
-     */
-    positionAnswer(card, position) {
-        const bike = this.bike();
-        switch (card.answerType) {
-            case 'positionNS': {
-                const north = bike.lat > position.lat;
-                return { text: north ? 'Ten noorden' : 'Ten zuiden', why: `Je fiets ligt ${formatMeters(Math.abs(bike.lat - position.lat) * 111320)} ${north ? 'noordelijker' : 'zuidelijker'} dan hun positie.` };
-            }
-            case 'positionEW': {
-                const east = bike.lng > position.lng;
-                const d = Math.abs(bike.lng - position.lng) * 111320 * Math.cos(position.lat * Math.PI / 180);
-                return { text: east ? 'Ten oosten' : 'Ten westen', why: `Je fiets ligt ${formatMeters(d)} ${east ? 'oostelijker' : 'westelijker'} dan hun positie.` };
-            }
-            case 'sameNeighborhood': {
-                const theirs = getNeighborhoodAtLocation(position.lat, position.lng);
-                const own = getNeighborhoodAtLocation(bike.lat, bike.lng);
-                if (!theirs) return { error: 'Die positie ligt in geen enkele wijk.' };
-                const yes = !!own && own.name === theirs.name;
-                return { text: yes ? 'Ja' : 'Nee', tone: yes ? 'yes' : 'no', why: `Zij staan in ${theirs.name}, je fiets staat in ${own ? own.name : 'geen wijk'}.` };
-            }
-            case 'theftCompare': {
-                const theirs = getNeighborhoodAtLocation(position.lat, position.lng);
-                const own = getNeighborhoodAtLocation(bike.lat, bike.lng);
-                if (!theirs || !own) return { error: 'Die positie of je fiets ligt in geen enkele wijk.' };
-                const a = BIKE_THEFTS[own.name], b = BIKE_THEFTS[theirs.name];
-                const yes = a > b;
-                return { text: yes ? 'Ja' : 'Nee', tone: yes ? 'yes' : 'no', why: `${own.name}: ${a} fietsdiefstallen, ${theirs.name}: ${b} (2024).` };
-            }
-        }
-        return { error: 'Onbekende vraag.' };
-    },
-
+    distanceAnswer(position, radius) { return Answers.distance(this.bike(), position, radius); },
+    /** Antwoord over je fiets op basis van de positie die de tegenstander doorstuurt */
+    positionAnswer(card, position) { return Answers.position(card, this.bike(), position); },
     /** Wijkvraag: staat je fiets in die wijk of een buurwijk? */
-    wijkAnswer(wijk) {
-        const bike = this.bike();
-        const own = getNeighborhoodAtLocation(bike.lat, bike.lng);
-        const ownName = own ? own.name : null;
-        return { yes: wijk === ownName || getAdjacentNeighborhoods(ownName || '').includes(wijk), own: ownName };
-    },
-
+    wijkAnswer(wijk) { return Answers.wijk(this.bike(), wijk); },
     /** Eliminatievraag: welke van de 3 wijken mag je elimineren? */
-    elimAnswer(three) {
-        const own = this.wijkAnswer(three[0]).own;
-        return { valid: three.filter(w => w !== own), own, ownInList: three.includes(own) };
-    }
+    elimAnswer(three) { return Answers.elim(this.bike(), three); }
 };
-
-function formatMeters(m) {
-    return m >= 1000 ? `${(m / 1000).toLocaleString('nl-BE', { maximumFractionDigits: 1 })} km` : `${Math.round(m)} m`;
-}
-
-function shortWijk(name) {
-    return (name || '').split(' - ')[0];
-}
-
-/**
- * Antwoordknoppen voor vragen met twee vaste antwoorden
- */
-function getAnswerButtonsForQuestion(question) {
-    if (question.includes('Binnen of buiten R40')) return ['Binnen R40', 'Buiten R40'];
-    if (question.includes('Noorden of zuiden')) return ['Noorden van Leie-Schelde', 'Zuiden van Leie-Schelde'];
-    if (question.includes('Dichter bij Weba of IKEA')) return ['Dichter bij Weba', 'Dichter bij IKEA'];
-    if (question.includes('Dampoort')) return ['Oosten van Dampoort', 'Westen van Dampoort'];
-    if (question.includes('watersportbaan')) return ['Oosten van watersportbaan tip', 'Westen van watersportbaan tip'];
-    if (question.includes('spoorlijn')) return ['Binnen 800m van spoorlijn', 'Buiten 800m van spoorlijn'];
-    return ['Ja', 'Nee'];
-}

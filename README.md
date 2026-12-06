@@ -26,8 +26,11 @@ Een locatiegebaseerd spel voor 2 teams in Gent, geïnspireerd door Jet Lag: The 
 6. **Zoekgebied verkleint**: de tab **Kaart** toont hoeveel procent van het speelveld nog mogelijk is
 7. **Fiets gevonden**: het team dat als eerste de fiets van de tegenstander vindt, wint
 
-### Geen centrale server
-Alles verloopt lokaal — communicatie via WhatsApp/Messenger. Antwoorden, bewijsfoto's en GPS-coördinaten worden via chat gedeeld.
+### Met of zonder server
+De app werkt op twee manieren, afhankelijk van waar ze gehost wordt:
+
+- **Met de spelserver (Cloudflare)**: één team maakt een spel en deelt de spelcode; teamgenoten doen mee met de teamlink. Wie een taak deed, tikt **Wij deden de taak**. Het andere team kijkt het bewijs na en stuurt zijn antwoord, dat de server zelf uitrekent met hun fietslocatie. Niemand tikt nog antwoorden of coördinaten over, en geen team kan de fiets van het andere team zien. Enkel het bewijs (foto, filmpje) gaat nog via WhatsApp/Messenger.
+- **Zonder server (GitHub Pages, of "Spelen zonder internet")**: alles verloopt lokaal zoals hierboven beschreven. Antwoorden, bewijsfoto's en GPS-coördinaten worden via chat gedeeld.
 
 ## 🗺️ Vragen
 
@@ -59,11 +62,26 @@ Kies je bij de start van een nieuw spel. De keuze staat in de spelcode (`-Z` ach
 
 ## 🚀 Deployment
 
-### GitHub Pages
+### Cloudflare (app + spelserver, gratis)
+De app en de spelserver draaien samen als één Cloudflare Worker (`server/worker.js`), met één Durable Object per spel. Het gratis abonnement volstaat; een betaalkaart of eigen domein is niet nodig.
+
+1. Maak een gratis account op [dash.cloudflare.com](https://dash.cloudflare.com)
+2. `npm install`
+3. `npx wrangler login` (opent de browser om toegang te geven)
+4. `npm run deploy`
+5. De app staat op `https://jet-lag-gent.<jouw-subdomein>.workers.dev`
+
+Lokaal uitproberen: `npm run dev` (http://localhost:8787). Testen: `npm test` (spelcode) en, met de lokale server aan, `npm run test:api` (volledig spel met twee teams, kijkt ook na dat er niets van het andere team lekt).
+
+Niet uitrollen met gewijzigde kaarten (`data/cards.json`) terwijl er een spel loopt: de kaartnummers van dat spel wijzen dan naar andere vragen.
+
+### GitHub Pages (enkel de app, zonder server)
 1. Push de repository naar GitHub
 2. Ga naar **Settings → Pages**
 3. Selecteer branch **main** en root **/**
 4. De app is live op: `https://JOUW-USERNAME.github.io/gent-location-game/`
+
+Daar vindt de app geen spelserver en speelt elk toestel zijn eigen spel.
 
 ## 🛠️ Technische details
 
@@ -73,7 +91,10 @@ gent-location-game/
 ├── index.html              # PWA entry point
 ├── styles.css              # Mobile-first CSS
 ├── ui.js                   # Schermen (wizard, Kaart/Flop/Meer, onderbladen)
+├── ui-online.js            # Schermen voor een spel met de spelserver
+├── online.js               # Verbinding met de spelserver
 ├── game.js                 # Spelregels (flop, antwoorden, kopiëren, undo)
+├── answers.js              # Antwoorden over een fiets (gedeeld door app en server)
 ├── map.js                  # Kaart, uitgesloten zones, kaartcontext, live locatie
 ├── cards.js                # Kaartensysteem + seed-based shuffling
 ├── geoUtils.js             # Geografische berekeningen
@@ -87,11 +108,19 @@ gent-location-game/
 │   ├── rules.json          # Vaste + optionele spelregels
 │   ├── stadswijken-gent.geojson  # GeoJSON met Gentse wijken
 │   └── Oostende-Antwerpen-Spoorlijn(-Buffer).geojson  # Spoorlijn en 800 m-zone
-└── icons/                  # PWA app icons
+├── icons/                  # PWA app icons
+├── server/
+│   ├── worker.js           # Spelserver (Cloudflare Worker + Durable Object per spel)
+│   ├── build.mjs           # Bundelt de spelcode en data van de app voor de server
+│   ├── test-engine.mjs     # Test van de gedeelde spelcode
+│   └── test-api.mjs        # Test van de server: volledig spel met twee teams
+├── wrangler.jsonc          # Cloudflare-configuratie
+└── package.json            # Enkel voor de server (wrangler)
 ```
 
 ### Features
-- ✅ **Geen server nodig** — volledig client-side
+- ✅ **Werkt zonder server** — volledig client-side op GitHub Pages
+- ✅ **Optionele spelserver** — op Cloudflare houdt de server het spel bij en rekent hij de antwoorden uit
 - ✅ **Mobile-first** — geoptimaliseerd voor smartphones
 - ✅ **PWA** — installeerbaar, werkt offline na eerste load
 - ✅ **Live locatie** — blauw pulserende dot toont je huidige positie

@@ -16,7 +16,10 @@ const urlsToCache = [
   './map.js',
   './game.js',
   './ui.js',
+  './ui-online.js',
   './cards.js',
+  './answers.js',
+  './online.js',
   './geoUtils.js',
   './storage.js',
   './manifest.json',
@@ -59,6 +62,8 @@ self.addEventListener('fetch', event => {
   const request = event.request;
   if (request.method !== 'GET') return;
   const url = new URL(request.url);
+  // De spelserver nooit uit de cache: de stand moet altijd vers zijn
+  if (url.origin === self.location.origin && url.pathname.includes('/api/')) return;
 
   if (url.hostname.endsWith('tile.openstreetmap.org') || url.hostname === 'fonts.gstatic.com') {
     event.respondWith(cacheFirst(event));
@@ -113,7 +118,7 @@ async function networkFirst(event) {
   event.waitUntil(network.catch(() => {}));
 
   const cached = await caches.match(request, { ignoreSearch: true })
-    || (request.mode === 'navigate' ? await caches.match('./index.html') : undefined);
+    || (request.mode === 'navigate' ? (await caches.match('./') || await caches.match('./index.html')) : undefined);
   if (!cached) {
     return network.catch(() => new Response('Offline - geen cache beschikbaar', { status: 503, statusText: 'Service Unavailable' }));
   }

@@ -20,6 +20,8 @@ const ui = {
     importOpen: false,      // tekstvak om de stand van je teamgenoot te plakken
     importError: null,
     plan: null,             // een plek uitproberen voor een positievraag: { cardId, pos, result }
+    confirmLeave: false,    // online spel: bevestiging om zonder server verder te spelen
+    invite: null,           // uitnodiging uit een link terwijl er al een spel loopt: { code, key }
     wizard: null
 };
 
@@ -107,7 +109,9 @@ const codeWithRule = (code, on) => codeBase(code) + (on ? RULE_SUFFIX : '');
 function newWizard() {
     return {
         step: 1, code: generateSeed(), zoneLock: true, location: null, accuracy: null, gpsBusy: false, gpsError: null,
-        photos: {}, notes: { straat: '', eenrichting: null, boom: null }
+        photos: {}, notes: { straat: '', eenrichting: null, boom: null },
+        // Met spelserver: zonder internet spelen (local), code om mee te doen, bezig met de server, foutmelding
+        local: false, joinCode: '', busy: false, error: null
     };
 }
 
@@ -195,8 +199,9 @@ window.addEventListener('resize', () => {
 });
 
 document.addEventListener('DOMContentLoaded', async () => {
+    Online.load();
     try {
-        await Promise.all([loadZones(), loadNeighborhoods(), loadRailwayData(), loadCards(), loadRulesData()]);
+        await Promise.all([loadZones(), loadNeighborhoods(), loadRailwayData(), loadCards(), loadRulesData(), Online.detect()]);
     } catch (error) {
         // Zonder kaarten of geodata kan de app niet starten: zeg dat, in plaats van een leeg scherm
         $('#panel').innerHTML = `<div class="pad"><h2 class="step-title">Laden lukt niet</h2>
@@ -225,6 +230,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     render();
     setTimeout(() => fitToField(), 60);
+    startOnline();
 });
 
 window.addEventListener('beforeunload', () => {
@@ -259,7 +265,7 @@ function renderHeader() {
     }
     const titles = { map: 'Kaart', cards: 'Flop', more: 'Meer' };
     $('#top-title').textContent = isDesktop() ? 'Jet Lag Gent' : titles[ui.tab];
-    $('#top-sub').textContent = `${Game.data().seed} · ${Game.solved().length} opgelost`;
+    $('#top-sub').textContent = `${Game.data().seed} · ${Game.solved().length} opgelost${onlineStatusSuffix()}`;
 }
 
 function renderTabs() {
@@ -267,9 +273,12 @@ function renderTabs() {
     tabs.hidden = ui.screen !== 'game';
     if (tabs.hidden) return;
     const flopCount = Game.flop().length;
+    // Online: vragen van de tegenstander die op jullie antwoord wachten gaan voor
+    const asked = theirClaims().length;
+    const badge = asked ? `<span class="count alert" aria-label="${asked} te beantwoorden">${asked}</span>` : flopCount ? `<span class="count">${flopCount}</span>` : '';
     tabs.innerHTML = [['map', 'Kaart'], ['cards', 'Flop'], ['more', 'Meer']].map(([key, label]) =>
         `<button class="tab" role="tab" aria-selected="${ui.tab === key}" data-tab="${key}">
-            <svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[key]}</svg>${label}${key === 'cards' && flopCount ? `<span class="count">${flopCount}</span>` : ''}
+            <svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[key]}</svg>${label}${key === 'cards' ? badge : ''}
         </button>`).join('');
 }
 
@@ -343,16 +352,17 @@ function renderCards() {
         const list = flop.filter(c => c.phase === phase);
         return `<section class="block"><h2 class="head"><i class="line-mark lm${phase}"></i><span style="white-space:nowrap">${PHASES[phase]}</span><span class="n">${list.length} in flop · ${Game.deckLeft(phase)} in deck</span></h2>
             ${list.length ? `<div class="list">${list.map(c => `<button class="row" data-card="${esc(c.id)}">
-                <div class="txt"><div class="q">${esc(c.question)}</div><div class="meta">${esc(c.task)}</div></div>${ARROW}</button>`).join('')}</div>`
+                <div class="txt"><div class="q">${esc(c.question)}</div><div class="meta">${esc(c.task)}</div>${claimMeta(c.id)}</div>${ARROW}</button>`).join('')}</div>`
                 : '<p class="why">Geen kaarten meer in deze fase.</p>'}</section>`;
     };
     const solved = [...Game.solved()].reverse();
     return `<div class="pad">
-        ${group(1)}${group(2)}${group(3)}
+        ${onlineFlopTop()}${group(1)}${group(2)}${group(3)}
         ${solved.length ? `<section class="block"><h2 class="head">Opgelost<span class="by-legend"><span><i class="by-us"></i>Wij</span><span><i class="by-them"></i>Tegenstander</span></span><span class="n">${solved.length}</span></h2>
             <div class="list">${solved.map(s => {
                 const card = Game.card(s.cardId);
-                const meta = s.by === 'them' ? 'De tegenstander was eerst' : `Jullie · ${Game.answerText(card, s.answer)}`;
+                const said = s.by === 'them' && (s.answer.copy || s.answer).answer;
+                const meta = s.by === 'them' ? (said ? `Tegenstander · jullie antwoord: ${said}` : 'De tegenstander was eerst') : `Jullie · ${Game.answerText(card, s.answer)}`;
                 return `<button class="row done" data-card="${esc(s.cardId)}"><i class="by-mark ${s.by === 'them' ? 'by-them' : 'by-us'}" aria-label="${s.by === 'them' ? 'Opgelost door de tegenstander' : 'Opgelost door jullie'}"></i><div class="txt"><div class="q">${esc(card.question)}</div><div class="meta">${esc(meta)}</div></div>${ARROW}</button>`;
             }).join('')}</div></section>` : ''}
     </div>`;
@@ -361,6 +371,7 @@ function renderCards() {
 /* ===== Kaartvenster ===== */
 
 function openCard(cardId) {
+    if (Online.session) { openOnlineCard(cardId); return; }
     const s = Game.solvedOf(cardId);
     const answer = s ? (s.answer.copy || s.answer) : {};
     const pos = answer.position || livePosition();
@@ -390,7 +401,8 @@ function showSheetContext() {
     const target = sheetTarget();
     if (target.answerType === 'copyQuestion') { clearCardContext(); return; }
     // Aan de kant van de tegenstander tekenen we pas iets als jij hun gegevens invult
-    showCardContext(target, ui.sheet.mode === 'them' ? { position: null } : sheetExtra());
+    // (online weet je wel al welke 3 wijken ze noemen)
+    showCardContext(target, ui.sheet.mode === 'them' ? { position: null, three: ui.sheet.theirThree || [] } : sheetExtra());
 }
 
 function fitAboveSheet() {
@@ -412,6 +424,7 @@ function sheetNavList(cardId) {
 }
 
 function cardSheet() {
+    if (Online.session) return onlineCardSheet();
     const html = cardSheetMain();
     const cardId = ui.sheet.cardId;
     if (!Game.solvedOf(cardId)) return html;
@@ -424,19 +437,24 @@ function cardSheet() {
                <button class="btn btn-quiet" data-reopen="${esc(cardId)}">Terug in de flop</button>`}</section>`;
 }
 
-function cardSheetMain() {
-    const sh = ui.sheet;
-    const card = Game.card(sh.cardId);
-    const s = Game.solvedOf(card.id);
+/** Kop van het kaartvenster: fase, bladeren, sluiten, de taak (als die nog te doen is) en de vraag */
+function sheetHead(card, showTask) {
     const list = sheetNavList(card.id);
     const pos = list.indexOf(card.id);
     const nav = list.length > 1 && pos !== -1 ? `<div class="sheet-nav">
             <button class="nav-btn" data-nav="${esc(list[pos - 1] || '')}" ${pos === 0 ? 'disabled' : ''} aria-label="Vorige kaart">‹</button>
             <button class="nav-btn" data-nav="${esc(list[pos + 1] || '')}" ${pos === list.length - 1 ? 'disabled' : ''} aria-label="Volgende kaart">›</button></div>` : '';
-    const head = `<div class="sheet-head"><span class="phase"><i class="line-mark lm${card.phase}"></i>${PHASES[card.phase]}</span>${nav}<button class="close" data-close aria-label="Sluiten">×</button></div>
-        ${sh.mode ? '' : `<h2 class="task">${esc(card.task)}</h2>`}
+    return `<div class="sheet-head"><span class="phase"><i class="line-mark lm${card.phase}"></i>${PHASES[card.phase]}</span>${nav}<button class="close" data-close aria-label="Sluiten">×</button></div>
+        ${showTask ? `<h2 class="task">${esc(card.task)}</h2>` : ''}
         <div class="ask"><div class="k">Vraag</div><div class="v">${esc(card.question)}</div></div>
         ${card.link ? `<a class="link" href="${esc(card.link)}" target="_blank" rel="noopener">Meer info</a>` : ''}`;
+}
+
+function cardSheetMain() {
+    const sh = ui.sheet;
+    const card = Game.card(sh.cardId);
+    const s = Game.solvedOf(card.id);
+    const head = sheetHead(card, !sh.mode);
     const back = s ? '' : '<button class="link" data-mode="">← Andere keuze</button>';
     const error = sh.error ? `<div class="note bad">${esc(sh.error)}</div>` : '';
 
@@ -611,7 +629,7 @@ function updateCheckOutput() {
 
 /* ===== Rondleiding: hoe werkt het spel ===== */
 
-const TOUR = [
+const TOUR_LOCAL = [
     ['Verstop je fiets, vind die van hen', `
         <p>Twee teams verstoppen elk een fiets binnen ${formatMeters(GAME_RADIUS)} rond de WEC. Wie als eerste de fiets van het andere team vindt, wint.</p>
         <p>Er is geen server: elk toestel houdt zijn eigen spel bij. Antwoorden, foto's en coördinaten stuur je via WhatsApp of Messenger.</p>`],
@@ -641,6 +659,7 @@ const TOUR = [
 
 function tourSheet() {
     const step = ui.sheet.step;
+    const TOUR = tourSteps();
     const [title, body] = TOUR[step];
     const last = step === TOUR.length - 1;
     return `<div class="sheet-head"><span>Hoe werkt het spel · ${step + 1}/${TOUR.length}</span><button class="close" data-close aria-label="Sluiten">×</button></div>
@@ -676,9 +695,11 @@ function renderMore() {
     const bike = data.location;
     const notes = (data.checklist && data.checklist.notes) || {};
     const wijk = bike ? getNeighborhoodAtLocation(bike.lat, bike.lng) : null;
+    const online = !!Online.session;
     return `<div class="pad">
         <section class="block"><h2 class="head">Spelcode</h2>
-            <div class="inline"><input class="input code-in" style="font-size:24px;text-align:left" value="${esc(data.seed)}" readonly aria-label="Spelcode"><button class="btn" data-copy-text="${esc(data.seed)}">Kopieer</button></div></section>
+            <div class="inline"><input class="input code-in" style="font-size:24px;text-align:left" value="${esc(data.seed)}" readonly aria-label="Spelcode"><button class="btn" data-copy-text="${esc(data.seed)}">Kopieer</button></div>
+            ${online ? onlineMoreBlock() : ''}</section>
         <section class="block"><h2 class="head">Optionele spelregels</h2>${ruleToggle(true, zoneRuleOn())}</section>
         <section class="block"><h2 class="head">Locatie</h2>
             <button class="row" data-open="coords"><div class="txt"><div class="q">Positie delen of coördinaten nakijken</div></div>${ARROW}</button>
@@ -691,15 +712,16 @@ function renderMore() {
                 : '<p class="why">Verborgen, zodat niemand de plek op je scherm ziet.</p>'}
             <button class="btn ${showBike ? '' : 'btn-quiet'}" id="toggle-bike">${showBike ? 'Fiets verbergen' : 'Toon mijn fiets'}</button></section>
         <section class="block"><h2 class="head">Uitleg</h2>
-            <button class="row" data-open="tour"><div class="txt"><div class="q">Hoe werkt het spel?</div><div class="meta">Korte rondleiding in 6 stappen</div></div>${ARROW}</button></section>
+            <button class="row" data-open="tour"><div class="txt"><div class="q">Hoe werkt het spel?</div><div class="meta">Korte rondleiding in ${tourSteps().length} stappen</div></div>${ARROW}</button></section>
         <section class="block"><h2 class="head">Spelregels</h2><ol class="rules">${RULES_LIST.map(r => `<li>${esc(r)}</li>`).join('')}</ol>
             ${zoneRuleOn() && OPTIONAL_RULE_TEXTS.length ? `<h3 class="rules-extra">Extra afgesproken voor dit spel</h3>
             <ol class="rules" start="${RULES_LIST.length + 1}">${OPTIONAL_RULE_TEXTS.map(r => `<li>${esc(r)}</li>`).join('')}</ol>` : ''}</section>
-        <section class="block"><h2 class="head">Stand delen</h2>
+        ${online ? '' : `<section class="block"><h2 class="head">Stand delen</h2>
             <button class="btn" id="share-state">Deel stand met teamgenoot</button>
             <p class="why">Enkel naar je eigen team sturen: de code bevat jullie fietslocatie.</p>
-            ${importBlock()}</section>
+            ${importBlock()}</section>`}
         <section class="block"><h2 class="head">Spel</h2>
+            ${online ? onlineLeaveBlock() : ''}
             ${ui.confirmReset ? `<p><strong>Dit wist alle antwoorden, zones en je fietslocatie op dit toestel.</strong></p>
                 <div class="pair"><button class="btn btn-danger" id="reset-yes">Nieuw spel</button><button class="btn" id="reset-no">Annuleer</button></div>`
                 : '<button class="btn btn-quiet" id="reset">Nieuw spel starten</button>'}</section>
@@ -712,6 +734,8 @@ function renderMore() {
 function renderWizard() {
     const w = ui.wizard;
     const steps = `<div class="steps" aria-label="Stap ${w.step} van 3">${[1, 2, 3].map(i => `<i class="${i <= w.step ? 'on' : ''}"></i>`).join('')}</div>`;
+    if (w.step === 1 && Online.session) return onlineShareScreen(steps);
+    if (w.step === 1 && Online.available && !w.local) return onlineStartScreen(steps);
     if (w.step === 1) {
         return `<div class="pad">${steps}
             <h2 class="step-title">Spelcode en regels</h2>
@@ -721,6 +745,7 @@ function renderWizard() {
             <section class="block"><h2 class="head">Optionele spelregels</h2>${ruleToggle(false, w.zoneLock)}</section>
             <button class="btn btn-main" id="wiz-next">Verder</button>
             <section class="block"><h2 class="head">Al bezig met je team?</h2>${importBlock()}</section>
+            ${Online.available ? '<button class="link" id="wiz-online">← Online spelen</button>' : ''}
         </div>`;
     }
     const photoItems = (GAME_CARDS.hiderChecklist || []).slice(0, 6);
@@ -737,7 +762,8 @@ function renderWizard() {
             <div class="field"><span class="label" id="note-eenrichting">Eenrichtingsstraat?</span><div class="seg" data-note="eenrichting" role="group" aria-labelledby="note-eenrichting">${['Ja', 'Nee'].map(v => `<button aria-pressed="${w.notes.eenrichting === v}">${v}</button>`).join('')}</div></div>
             <div class="field"><span class="label" id="note-boom">Boom (min. 2 m hoog) binnen 5 m?</span><div class="seg" data-note="boom" role="group" aria-labelledby="note-boom">${['Ja', 'Nee'].map(v => `<button aria-pressed="${w.notes.boom === v}">${v}</button>`).join('')}</div></div>
         </section>
-        <button class="btn btn-main" id="wiz-start" ${ready ? '' : 'disabled'}>${ready ? 'Start het spel' : missing}</button>
+        ${w.error ? `<div class="note bad">${esc(w.error)}</div>` : ''}
+        <button class="btn btn-main" id="wiz-start" ${ready && !w.busy ? '' : 'disabled'}>${w.busy ? 'Bezig…' : ready ? 'Start het spel' : missing}</button>
         <button class="btn btn-quiet" id="wiz-back">Terug</button>
     </div>`;
 }
@@ -797,6 +823,7 @@ function startGame() {
     const w = ui.wizard;
     const photos = {};
     (GAME_CARDS.hiderChecklist || []).slice(0, 6).forEach((item, i) => { photos[i] = !!w.photos[i]; });
+    if (Online.session) { hideBikeOnline({ photos, notes: { ...w.notes, straat: w.notes.straat.trim() } }); return; }
     Game.start({ seed: codeWithRule(w.code, w.zoneLock), location: w.location, checklist: { photos, notes: { ...w.notes, straat: w.notes.straat.trim() } }, zoneLock: w.zoneLock });
     ui.screen = 'game';
     ui.tab = 'cards';
@@ -805,6 +832,7 @@ function startGame() {
     showBikeOnMap();
     showToast('Spel gestart', false);
     render();
+    $('#panel').scrollTop = 0;
 }
 
 /* ===== Onderblad en melding ===== */
@@ -821,11 +849,7 @@ function renderOverlay() {
     const toastEnter = ui.toast && ui.toastStart !== lastToast ? ' enter' : '';
     lastSheetKey = sheetKey; lastToast = ui.toast ? ui.toastStart : null;
 
-    let html = '';
-    if (ui.toast) {
-        html += `<div class="toast${toastEnter}" role="status"><button class="toast-text" id="toast-close" aria-label="Melding sluiten">${esc(ui.toast)}</button>${ui.undoable ? '<button id="undo">Ongedaan maken</button>' : ''}
-            <i class="toast-timer" style="animation-duration:${TOAST_MS}ms;animation-delay:-${Date.now() - ui.toastStart}ms" aria-hidden="true"></i></div>`;
-    }
+    let html = ui.toast ? toastHtml(toastEnter) : '';
     if (ui.screen === 'wizard' && ui.wizard.step === 2) {
         html += wizardLocationSheet().replace('class="sheet"', `class="sheet${sheetEnter}"`);
     } else if (ui.sheet) {
@@ -841,6 +865,20 @@ function renderOverlay() {
     if ($('.sheet')) $('.sheet').scrollTop = scroll;
     updateHideOutputs();
     updateCheckOutput();
+}
+
+function toastHtml(enter) {
+    return `<div class="toast${enter}" role="status"><button class="toast-text" id="toast-close" aria-label="Melding sluiten">${esc(ui.toast)}</button>${ui.undoable ? '<button id="undo">Ongedaan maken</button>' : ''}
+        <i class="toast-timer" style="animation-duration:${TOAST_MS}ms;animation-delay:-${Date.now() - ui.toastStart}ms" aria-hidden="true"></i></div>`;
+}
+
+/** Enkel de melding tekenen en het onderblad met rust laten (zie hideToast: wat je intikte blijft staan) */
+function renderToastOnly() {
+    const old = $('.toast');
+    if (old) old.remove();
+    if (ui.toast) $('#overlay').insertAdjacentHTML('afterbegin', toastHtml(ui.toastStart !== lastToast ? ' enter' : ''));
+    lastToast = ui.toast ? ui.toastStart : null;
+    document.documentElement.style.setProperty('--toast-h', ($('.toast')?.offsetHeight || 0) + 'px');
 }
 
 const TOAST_MS = 4500;
@@ -977,6 +1015,7 @@ function returnToCard() {
     if (!back || !Game.card(back.cardId)) return false;
     const { hideInputs, ...sheet } = back;
     ui.sheet = sheet;
+    if (Online.session) syncOnlineSheet();   // de vraag kan intussen beantwoord of ingetrokken zijn
     ui.tab = 'cards';
     render();
     if (hideInputs.opp && $('#opp-pos')) $('#opp-pos').value = hideInputs.opp;
@@ -1053,7 +1092,7 @@ document.addEventListener('click', (event) => {
         // Van de grote kaart terug naar de Flop: terug naar de kaart die open stond
         if (t.dataset.tab === 'cards' && ui.tab === 'map' && ui.returnSheet && returnToCard()) return;
         if (t.dataset.tab !== 'map') ui.returnSheet = null;
-        ui.tab = t.dataset.tab; ui.sheet = null; ui.confirmReset = false;
+        ui.tab = t.dataset.tab; ui.sheet = null; ui.confirmReset = false; ui.confirmLeave = false;
         render();
         $('#panel').scrollTop = 0;
         if (ui.tab === 'map' && !ui.mapCtx) fitToField();
@@ -1134,9 +1173,12 @@ document.addEventListener('click', (event) => {
     if (t.id === 'reset') { ui.confirmReset = true; renderPanel(); return; }
     if (t.id === 'reset-no') { ui.confirmReset = false; renderPanel(); return; }
     if (t.id === 'reset-yes') {
+        Online.leave();
         Game.reset();
-        Object.assign(ui, { screen: 'wizard', tab: 'cards', sheet: null, returnSheet: null, plan: null, mapCtx: null, pin: null, confirmReset: false, importOpen: false, importError: null, wizard: newWizard() });
+        Object.assign(ui, { screen: 'wizard', tab: 'cards', sheet: null, returnSheet: null, plan: null, mapCtx: null, pin: null, confirmReset: false, confirmLeave: false, importOpen: false, importError: null, wizard: newWizard() });
         ui.wizard.zoneLock = zoneRuleOn();
+        // Een link waarmee je wou meedoen terwijl er nog een spel liep
+        if (ui.invite) { ui.wizard.joinCode = ui.invite.key ? `${ui.invite.code}.${ui.invite.key}` : ui.invite.code; ui.invite = null; }
         clearCardContext(); setPinMarker(null); setBikeMarker(null);
         updateExclusionZones();
         render(); fitToField();
@@ -1146,9 +1188,12 @@ document.addEventListener('click', (event) => {
     // Wizard
     if (t.id === 'wiz-gen') { ui.wizard.code = generateSeed(); $('#wiz-code').value = codeWithRule(ui.wizard.code, ui.wizard.zoneLock); return; }
     if (t.id === 'wiz-next') {
-        const code = $('#wiz-code').value.trim().toUpperCase();
-        if (!codeBase(code)) { $('#wiz-code').focus(); return; }
-        ui.wizard.code = codeBase(code); ui.wizard.zoneLock = ruleFromCode(code); ui.wizard.step = 2;
+        if (!Online.session) {
+            const code = $('#wiz-code').value.trim().toUpperCase();
+            if (!codeBase(code)) { $('#wiz-code').focus(); return; }
+            ui.wizard.code = codeBase(code); ui.wizard.zoneLock = ruleFromCode(code);
+        }
+        ui.wizard.step = 2;
         render();
         if (ui.wizard.location) setWizardLocation(ui.wizard.location, ui.wizard.accuracy);
         fitToField($('.sheet') ? $('.sheet').offsetHeight : 0);
@@ -1206,6 +1251,7 @@ document.addEventListener('input', (event) => {
     if (t.dataset.photo !== undefined) { ui.wizard.photos[t.dataset.photo] = t.checked; renderPanel(); return; }
     if (t.id === 'zone-rule' && ui.screen === 'wizard') {
         ui.wizard.zoneLock = t.checked;
+        if (!$('#wiz-code')) return;   // online kiest de server de code
         ui.wizard.code = codeBase($('#wiz-code').value) || ui.wizard.code;
         $('#wiz-code').value = codeWithRule(ui.wizard.code, t.checked);
         return;
@@ -1229,6 +1275,7 @@ function refreshStartButton() {
     const total = (GAME_CARDS.hiderChecklist || []).slice(0, 6).length;
     const done = Object.values(w.photos).filter(Boolean).length;
     const ready = done === total && w.notes.straat.trim() && w.notes.eenrichting && w.notes.boom;
+    if (w.busy) return;
     btn.disabled = !ready;
     btn.textContent = ready ? 'Start het spel' : done < total ? `Nog ${total - done} foto${total - done === 1 ? '' : "'s"}` : 'Vul de notities in';
 }

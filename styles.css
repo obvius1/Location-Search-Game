@@ -63,6 +63,7 @@ h1, h2, h3 { font-family: var(--f-head); font-stretch: 75%; font-weight: 800; li
 .tab svg { width: 24px; height: 24px; }
 .tab[aria-selected="true"] { color: var(--ink); font-weight: 700; }
 .tab[aria-selected="true"]::before { content: ""; position: absolute; top: -1px; left: 18%; right: 18%; height: 4px; background: var(--ink); }
+.count.alert { background: var(--zone); color: #fff; }
 .count { position: absolute; top: 5px; left: calc(50% + 9px); min-width: 19px; height: 19px; padding: 0 5px; background: var(--accent); color: var(--on-accent); font-size: 11px; font-weight: 700; line-height: 19px; font-family: var(--f-mono); }
 
 /* ===== Knoppen en velden ===== */
@@ -108,6 +109,9 @@ h1, h2, h3 { font-family: var(--f-head); font-stretch: 75%; font-weight: 800; li
 .row .meta { font-size: 14px; color: var(--muted); }
 .row .arrow { color: var(--muted); flex: none; }
 .row.done .q { color: var(--muted); }
+.row .state { font-size: 14px; font-weight: 700; color: var(--water); }
+.row.asked { border-left: 5px solid var(--accent); padding-left: 10px; }
+.option .d { margin-left: auto; font-weight: 400; font-size: 14px; color: var(--muted); }
 .why { color: var(--muted); }
 .import-code { width: 100%; resize: vertical; font-size: 13px; word-break: break-all; }
 .import-error { color: var(--zone); font-weight: 700; }
@@ -143,6 +147,7 @@ h1, h2, h3 { font-family: var(--f-head); font-stretch: 75%; font-weight: 800; li
 .sheet.card-sheet { height: 50%; max-height: none; }
 .sheet.card-sheet > * { flex: none; }
 .card-sheet .sheet-foot { position: sticky; bottom: calc(-18px - env(safe-area-inset-bottom, 0px)); z-index: 1; margin: auto -18px calc(-18px - env(safe-area-inset-bottom, 0px)); padding: 8px 18px calc(10px + env(safe-area-inset-bottom, 0px)); background: var(--surface); border-top: 1px solid var(--line); gap: 4px; }
+.card-sheet .sheet-foot { display: flex; flex-direction: column; }
 .card-sheet .sheet-foot .btn { min-height: 42px; padding: 8px 12px; font-size: 16px; }
 .card-sheet .sheet-foot .label { font-size: 14px; }
 .card-sheet .task { font-size: 21px; }

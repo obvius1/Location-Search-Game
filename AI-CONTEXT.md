@@ -9,8 +9,8 @@ Dit bestand is voor AI-assistenten, zodat ze het project snel begrijpen zonder d
 **Naam**: Jet Lag Gent (Gent Location Game)
 **Type**: Progressive Web App (PWA), gemaakt voor de gsm
 **Doel**: Locatiespel voor 2 teams in Gent. Elk team verstopt een fiets, het andere team zoekt die via taken en vragen.
-**Stack**: Vanilla JavaScript, HTML/CSS, Leaflet 1.9.4, polygon-clipping 0.15.7 (via unpkg), localStorage
-**Deployment**: GitHub Pages (statische site, geen backend)
+**Stack**: Vanilla JavaScript, HTML/CSS, Leaflet 1.9.4, polygon-clipping 0.15.7 (via unpkg), localStorage. Server: Cloudflare Worker + Durable Objects (wrangler)
+**Deployment**: GitHub Pages (statische site, zonder server) en/of Cloudflare Workers (dezelfde app + spelserver, `npm run deploy`)
 **Laatst bijgewerkt**: 6 december 2026
 
 Er speelt op dit moment niemand een spel. Oude opgeslagen spellen hoeven niet compatibel te blijven.
@@ -36,8 +36,23 @@ Er speelt op dit moment niemand een spel. Oude opgeslagen spellen hoeven niet co
 7. De kaart verlaat de flop; de volgende kaart van dezelfde fase komt op DEZELFDE plek
 ```
 
-### Geen server
-Alles is lokaal. De teams communiceren via WhatsApp/Messenger (antwoorden, foto's, coördinaten).
+### Zonder server
+Bovenstaande flow: alles is lokaal. De teams communiceren via WhatsApp/Messenger (antwoorden, foto's, coördinaten). Zo werkt de app op GitHub Pages en via "Spelen zonder internet".
+
+### Met de spelserver (online)
+Komt de app van een adres met een spelserver (`GET ./api/ping` antwoordt), dan is dit de standaard:
+```
+1. Team A: "Maak een spel" -> de server kiest de code (6 tekens, -Z = optionele regel) en geeft een teamsleutel
+2. Team B: tikt de code in of opent de link (#spel=CODE) -> krijgt zijn eigen teamsleutel (kan maar één keer)
+3. Teamgenoten openen de teamlink (#team=CODE.SLEUTEL) -> zelfde team, zelfde stand
+4. Elk team verstopt zijn fiets (wizard stap 2 en 3) -> de fiets gaat naar de server
+5. Wie een taak deed: "Wij deden de taak" (met positie, wijk of 3 wijken als de vraag dat vraagt) = claim
+6. Het andere team ziet de vraag bovenaan de Flop met zijn eigen antwoord, kijkt het bewijs na:
+   "Ja · antwoord" (approve) of "Nee · weiger" (reject). De vrager kan intrekken (withdraw) zolang er niet geantwoord is
+7. Bij approve rekent de SERVER het antwoord uit met de fiets van het antwoordende team; de kaart is opgelost,
+   de vrager krijgt het antwoord en zijn app tekent de zone
+```
+Er is online geen "Wie deed de taak eerst?", geen undo en geen "Terug in de flop": een fout antwoord kan niet, enkel een onterechte goedkeuring. Bewijs (foto, filmpje) gaat nog via de chat.
 
 ### Antwoordtypes (`answerType` in cards.json)
 
@@ -78,8 +93,11 @@ gent-location-game/
 ├── geoUtils.js         # Geodata laden, afstanden, wijken, automatische antwoorden (performAllChecks)
 ├── cards.js            # Kaarten laden, seed-shuffle, CardManager (flop)
 ├── map.js              # Leaflet-kaart, uitgesloten zones, kaartcontext, live locatie
-├── game.js             # Spelregels: flop, oplossen, zones, kopiëren, antwoorden over je fiets, undo
+├── answers.js          # Antwoorden over een fiets: pure functies, gedeeld door de app en de server
+├── game.js             # Spelregels: flop, oplossen, zones, kopiëren, antwoorden over je fiets, undo, applyView (online)
+├── online.js           # Verbinding met de spelserver: sessie, stand ophalen (polling), acties
 ├── ui.js               # Schermen: wizard, tabs Kaart/Flop/Meer, onderbladen, toast
+├── ui-online.js        # Schermen voor een spel met de server: startscherm, delen, vragen/antwoorden, onServerView
 ├── service-worker.js   # Offline cache: app network-first (na 3 s de bewaarde kopie), kaarttegels en lettertypes cache-first in een eigen cache
 ├── manifest.json
 └── data/
@@ -87,9 +105,15 @@ gent-location-game/
     ├── geo-data.json   # POI's, R40, Leie-Schelde, spoorlijn, ...
     ├── rules.json      # Vaste regels + optionele regels (key = gameRules-sleutel)
     └── stadswijken-gent.geojson
+server/                 # Niet als statisch bestand geserveerd (.assetsignore)
+├── worker.js           # Cloudflare Worker: /api/* + Durable Object GameRoom (één per spel)
+├── build.mjs           # Maakt engine.generated.js: geoUtils + cards + answers + data als één module
+├── test-engine.mjs     # npm test: deck en antwoorden, zonder server
+└── test-api.mjs        # npm run test:api: volledig spel met twee teams tegen de lokale server + lektest
+wrangler.jsonc, package.json, .assetsignore   # Cloudflare: Worker + statische bestanden uit de repo-root
 ```
 
-Laadvolgorde in index.html: leaflet, polygon-clipping, version, storage, geoUtils, cards, map, game, ui.
+Laadvolgorde in index.html: leaflet, polygon-clipping, version, storage, geoUtils, cards, answers, map, game, online, ui, ui-online.
 `map.js` roept `UI.refreshMapStatus()` aan als zones of de live positie veranderen.
 
 ### game.js (`Game`)
@@ -127,6 +151,43 @@ Laadvolgorde in index.html: leaflet, polygon-clipping, version, storage, geoUtil
 
 ---
 
+## Spelserver
+
+### Waarom zo
+Eisen van de eigenaar: enorm betrouwbaar, gratis, en het ene team mag niet in het spel van het andere kunnen kijken. Daarom: één Durable Object per spel (alles van een spel wordt één voor één verwerkt, dus twee teams die tegelijk dezelfde kaart vragen geeft één duidelijke uitkomst), gewone HTTP-verzoeken met polling (geen WebSockets: eenvoudiger en bestand tegen slecht bereik), en de server rekent de antwoorden zelf uit zodat een fietslocatie nooit naar het andere team hoeft.
+
+### server/worker.js
+- `GET /api/ping`; `POST /api/games {zoneLock}` -> `{code, key, team: 0}`; `/api/games/:code/` + `state` (GET, `?v=` = laatst geziene versie, antwoord `{v}` als er niets veranderde), `join`, `bike`, `claim`, `withdraw`, `approve`, `reject` (POST). Toegang met `Authorization: Bearer <teamsleutel>` (20 tekens).
+- `GameRoom.handle(action, input)`: de stand staat als één object in de opslag van het Durable Object (`game`): `{ code, zoneLock, v, teams: [{key, bike, checklist}, ...], cards: { [kaartnummer]: {status: 'claimed'|'solved', by, payload, answer} }, order, rejected }`. De flop wordt nooit bewaard maar telkens nagespeeld uit `order` (zelfde `CardManager` als de app).
+- `view(game, team, deck)` bouwt ALLES wat naar een toestel gaat. Van het andere team zit daar enkel in: of het meedoet, of zijn fiets verstopt is, welke kaarten het vroeg/oploste en de antwoorden die jullie zelf gaven. Nooit: fiets, checklist, sleutel, positie of wijken van de vragers. Wie iets toevoegt aan `view`, breidt ook de lektest in test-api.mjs uit.
+- Kaarten zijn nummers in het deck (`deck[i]`), in de app kaart-ID's (`${seed}_${index}`); `Game.applyView` zet om.
+- `sig`: vingerafdruk van het deck (`Answers.deckSignature`). Heeft een toestel andere kaarten (oude versie in de cache), dan neemt de app de stand niet over en toont ze "Werk de app bij".
+- Een spel wist zichzelf na 14 dagen (`alarm`). Foute sleutels: 30 pogingen per 10 minuten per spel.
+- De server gebruikt dezelfde code en data als de app via `server/engine.generated.js` (gemaakt door `server/build.mjs`, draait vanzelf bij `wrangler dev/deploy`, staat in .gitignore).
+
+### answers.js (`Answers`)
+Pure functies zonder opslag of scherm: `hide(card, bike, checklist)`, `position`, `distance`, `wijk`, `elim` (wat je antwoordt over een fiets), en voor de server `validatePayload(card, payload)`, `choices(card, bike, payload)` (vragen waarbij het antwoordende team zelf kiest: FurthestDistance, eliminateNeighborhood) en `resolve(card, bike, checklist, payload, choice)` -> `{ answer }` in de vorm die `Game.applyZone` verwacht. `Game.hideAnswer` enz. roepen dit aan.
+
+### online.js (`Online`)
+- `session` `{code, key, team, seenRejected}` en laatste `view` in localStorage (`onlineSession`). `available` = er is een server (ping, of ooit gezien op dit adres).
+- `create`, `join(code, key)`, `act(action, body)`, `sync()`, `leave()`; `onView(view, vorige)` bij elke nieuwe stand, `onStatus()` als `offline`/`gone` verandert.
+- Polling: 3 s als er een vraag loopt of het spel nog niet gestart is, anders 6 s; na 10 minuten zonder wijziging of tik 20 s, na een uur 2 minuten; niet als de pagina verborgen is; meteen bij focus/terug online. Elke poll houdt het Durable Object ~10 s wakker en die rekentijd is op het gratis abonnement beperkt (13.000 GB-s per dag; een spel van 3 uur kost ongeveer 1.400), vandaar het vertragen.
+- Links: `#spel=CODE` (andere team) en `#team=CODE.SLEUTEL` (eigen team; wie die heeft, ziet de fiets). De sleutel wordt meteen uit de adresbalk gehaald.
+
+### ui-online.js
+- `onServerView(view, vorige)`: `Game.applyView(view)` bouwt gameData, flop en zones opnieuw op uit de stand en schrijft ze in de gewone lokale opslag (de kaart en de zones werken dus ook zonder bereik). Daarna meldingen voor wat nieuw is en het open kaartvenster bijwerken. Typt iemand in het onderblad, dan wordt enkel de melding getekend (`renderToastOnly`).
+- Kaartvenster (`onlineCardSheet`) volgens `onlineCardState`: `open` (invoer + "Wij deden de taak"), `ours` (wacht + intrekken), `theirs` (jouw antwoord of keuzes + Ja/Nee), `solved` (enkel bekijken).
+- Wizard stap 1: `onlineStartScreen` (spel maken / meedoen / "Spelen zonder internet") en `onlineShareScreen` (code en teamlink delen).
+- Meer: teamlink delen, verbindingsstatus, "Verder zonder server" (`Online.leave()`: het spel loopt lokaal verder, als noodrem).
+- Eigen rondleiding (`TOUR_ONLINE`); `tourSteps()` kiest.
+
+### Lokaal draaien en uitrollen
+- `npm run dev` (wrangler dev, poort 8787; in `.claude/launch.json` als "server"). Let op: wrangler dev leest de lijst van statische bestanden bij de start. Na het wijzigen of toevoegen van een app-bestand de server herstarten, anders krijgt de browser het oude bestand (zelfde ETag).
+- `npm run deploy` rolt app + server uit. Niet doen met gewijzigde kaarten terwijl er een spel loopt.
+- Twee teams in één browser delen localStorage: simuleer het tweede team met rechtstreekse `fetch`-aanroepen of gebruik test-api.mjs.
+
+---
+
 ## Opslag
 
 ### gameData (`jetlag_game_data`)
@@ -148,6 +209,7 @@ Zones hangen aan de vaste kaart-ID (`${seed}_${index}`), nooit aan de plek in de
 - `cardManagerState`: `{ flop, discarded, deckIndex }`
 - `gameRules`: `{ zoneLockEnabled }`, gekozen in de wizard, daarna vergrendeld
 - `showBike`, `liveLocation`: voorkeuren per toestel, blijven bij een nieuw spel
+- `onlineSession`: `{ session, view }` van een spel met de server; `serverSeen`: dit adres heeft een spelserver
 
 ---
 
@@ -168,6 +230,9 @@ Zones hangen aan de vaste kaart-ID (`${seed}_${index}`), nooit aan de plek in de
 7. Het antwoord over je eigen fiets (`Game.hideAnswer`) en de zone bij de tegenstander (`createExclusionLayer*`) moeten altijd dezelfde geometrie gebruiken. Wijzig je een van de twee, test dan met willekeurige posities dat het juiste antwoord de fiets nooit uitsluit en het foute antwoord wel.
 8. Laad databestanden zonder tijdstempel in de URL (`fetch(url, { cache: 'no-cache' })`): met `?t=...` vindt de service worker offline geen kopie.
 9. Markers zijn ingebouwde SVG's (`MARKER_ICON` in map.js), geen afbeeldingen van een andere site.
+10. De service worker laat `/api/` altijd door naar het netwerk (nooit cachen).
+11. Wat de server berekent en wat de app tekent moet hetzelfde blijven: wijzig antwoordlogica enkel in answers.js (gedeeld), niet apart in server/worker.js of game.js.
+12. Spelen zonder server moet blijven werken (GitHub Pages): online code staat achter `Online.session` / `Online.available`.
 
 ## Later (besproken, nog niet gebouwd)
 - Rand-van-speelveld vraag, meer optionele regels, andere steden
