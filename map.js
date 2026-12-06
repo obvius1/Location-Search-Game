@@ -894,9 +894,11 @@ function startLiveLocation() {
             if (error.code === error.PERMISSION_DENIED) stopLiveLocation();
         },
         {
-            enableHighAccuracy: false,
-            maximumAge: 10000,
-            timeout: 15000
+            // Nauwkeurige gps: deze positie wordt ingevuld bij de positievragen (binnen X m,
+            // noord/zuid, zelfde wijk). De zuinige stand kan er 100 m of meer naast zitten.
+            enableHighAccuracy: true,
+            maximumAge: 5000,
+            timeout: 20000
         }
     );
 }
