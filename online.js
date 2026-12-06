@@ -31,6 +31,9 @@ const Online = {
     offline: false,     // de laatste poging om de stand op te halen mislukte
     gone: false,        // de server kent dit spel of deze sleutel niet meer
     outdated: false,    // de server heeft andere kaarten dan deze app: eerst de app bijwerken
+    clock: 0,           // klok van de server min de klok van dit toestel (ms), voor de speeltijd
+    oppActive: null,    // heeft de tegenstander de app open? null = onbekend
+    reporting: false,
     lastActive: Date.now(),   // laatste wijziging in het spel of tik op dit toestel
     onView: null,       // (view, vorige) => {} bij elke nieuwe stand
     onStatus: null,     // () => {} als offline/gone verandert
@@ -44,7 +47,8 @@ const Online = {
             const saved = JSON.parse(localStorage.getItem(ONLINE_KEY));
             if (saved && saved.session && saved.session.code && saved.session.key) {
                 this.session = saved.session;
-                this.view = saved.view || null;
+                // Een stand van een oudere versie van de app mist velden: die halen we opnieuw op
+                this.view = saved.view && saved.view.found ? saved.view : null;
             }
         } catch { /* geen of kapotte opslag: geen online spel */ }
     },
@@ -113,11 +117,12 @@ const Online = {
     },
 
     enter(result) {
-        this.session = { code: result.code, key: result.key, team: result.team, seenRejected: 0 };
+        this.session = { code: result.code, key: result.key, team: result.team, seenRejected: 0, seenDenied: 0 };
         this.view = null;
         this.offline = false;
         this.gone = false;
         this.outdated = false;
+        this.oppActive = null;
         this.lastActive = Date.now();
         this.save();
         this.schedule();
@@ -130,6 +135,7 @@ const Online = {
         this.offline = false;
         this.gone = false;
         this.outdated = false;
+        this.oppActive = null;
         this.save();
     },
 
@@ -139,8 +145,13 @@ const Online = {
         if (!view || !view.code || !this.session || view.code !== this.session.code) return;   // { v }: niets veranderd
         if (this.view && view.v < this.view.v) return;                                           // ouder antwoord dat later binnenkwam
         const previous = this.view;
+        // Een server van voor "fiets gevonden" stuurt deze velden niet mee
+        view.found = view.found || { us: null, them: null };
+        view.denied = view.denied || [];
         this.view = view;
         this.lastActive = Date.now();
+        if (Number.isFinite(view.now)) this.clock = view.now - Date.now();
+        this.oppActive = this.isActive(view.opponent.seen);
         this.save();
         if (this.onView) this.onView(view, previous);
     },
@@ -149,8 +160,22 @@ const Online = {
         if (this.offline === offline && this.gone === gone) return;
         this.offline = offline;
         this.gone = gone;
+        if (offline || gone) this.oppActive = null;
         if (this.onStatus) this.onStatus();
     },
+
+    /** Een toestel met de app open haalt om de paar seconden de stand op */
+    isActive(seen) { return Number.isFinite(seen) && seen < 30; },
+
+    setPresence(seen) {
+        const active = this.isActive(seen);
+        if (active === this.oppActive) return;
+        this.oppActive = active;
+        if (this.onStatus) this.onStatus();
+    },
+
+    /** Tijd volgens de server: de klokken van twee gsm's lopen zelden gelijk */
+    now() { return Date.now() + this.clock; },
 
     async sync() {
         if (!this.session || this.syncing) return;
@@ -160,7 +185,8 @@ const Online = {
             const view = await this.request('GET', `/games/${session.code}/state?v=${this.view ? this.view.v : 0}`);
             if (this.session !== session) return;
             this.setStatus(false);
-            this.apply(view);
+            if (view.code) this.apply(view);
+            else this.setPresence(view.seen);   // niets veranderd: enkel of de tegenstander de app open heeft
         } catch (error) {
             if (this.session !== session) return;
             // 403/404: het spel is gewist (na twee weken) of de sleutel klopt niet meer
@@ -171,7 +197,10 @@ const Online = {
         }
     },
 
-    /** Een actie van dit team (bike, claim, withdraw, approve, reject). Gooit een OnlineError bij een weigering. */
+    /**
+     * Een actie van dit team (bike, claim, withdraw, approve, reject, found, unfound, confirm, deny).
+     * Gooit een OnlineError bij een weigering.
+     */
     async act(action, body = {}) {
         const session = this.session;
         try {
@@ -200,8 +229,26 @@ const Online = {
         if (quiet > SLEEP_AFTER_MS) return POLL_SLEEP_MS;
         if (quiet > QUIET_AFTER_MS) return POLL_QUIET_MS;
         const view = this.view;
-        const busy = !view || !view.bike || !view.opponent.hidden || view.claims.length > 0;
+        if (view && view.ended) return POLL_QUIET_MS;   // enkel nog de eindstand van de tegenstander kan bijwerken
+        const busy = !view || !view.bike || !view.opponent.hidden || view.claims.length > 0 || view.found.us || view.found.them;
         return busy ? POLL_BUSY_MS : POLL_IDLE_MS;
+    },
+
+    /**
+     * Meld hoeveel van het speelveld jullie nog over hebben. De tegenstander ziet dat pas in de
+     * eindstand. Mislukt het, dan gaat het mee met de volgende wijziging.
+     */
+    async reportProgress(pct) {
+        const session = this.session;
+        if (!session || !this.view || !this.view.startedAt || this.gone || this.outdated || this.reporting || !Number.isFinite(pct)) return;
+        const value = Math.round(pct * 10) / 10;
+        if (session.sentPct === value) return;
+        this.reporting = true;
+        try {
+            await this.request('POST', `/games/${session.code}/progress`, { pct: value });
+            if (this.session === session) { session.sentPct = value; this.save(); }
+        } catch { /* geen bereik: later opnieuw */ }
+        this.reporting = false;
     },
 
     /** Iemand gebruikt de app: weer vlot ophalen */

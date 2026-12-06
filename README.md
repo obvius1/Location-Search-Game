@@ -29,7 +29,7 @@ Een locatiegebaseerd spel voor 2 teams in Gent, geïnspireerd door Jet Lag: The 
 ### Met of zonder server
 De app werkt op twee manieren, afhankelijk van waar ze gehost wordt:
 
-- **Met de spelserver (Cloudflare)**: één team maakt een spel en deelt de spelcode; teamgenoten doen mee met de teamlink. Wie een taak deed, tikt **Wij deden de taak**. Het andere team kijkt het bewijs na en stuurt zijn antwoord, dat de server zelf uitrekent met hun fietslocatie. Niemand tikt nog antwoorden of coördinaten over, en geen team kan de fiets van het andere team zien. Enkel het bewijs (foto, filmpje) gaat nog via WhatsApp/Messenger.
+- **Met de spelserver (Cloudflare)**: één team maakt een spel en deelt de spelcode; teamgenoten doen mee met de teamlink. Wie een taak deed, tikt **Wij deden de taak**. Het andere team kijkt het bewijs na en stuurt zijn antwoord, dat de server zelf uitrekent met hun fietslocatie. Niemand tikt nog antwoorden of coördinaten over, en geen team kan de fiets van het andere team zien. Enkel het bewijs (foto, filmpje) gaat nog via WhatsApp/Messenger. Wie de fiets vindt, tikt **Fiets gevonden**; bevestigt het andere team, dan toont de app de eindstand (speeltijd, kaarten per team, zoekgebied) en beide fietsen op de kaart.
 - **Zonder server (GitHub Pages, of "Spelen zonder internet")**: alles verloopt lokaal zoals hierboven beschreven. Antwoorden, bewijsfoto's en GPS-coördinaten worden via chat gedeeld.
 
 ## 🗺️ Vragen

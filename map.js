@@ -13,6 +13,7 @@ let neighborhoodLayers = [];
 let exclusionLayers = [];
 let mergedExclusion = null;      // polygon-clipping MultiPolygon van alle uitgesloten zones (voor het %)
 let bikeMarker = null;           // eigen fiets
+let opponentBikeMarker = null;   // fiets van de tegenstander, pas zichtbaar als het spel gedaan is
 let pinMarker = null;            // nagekeken coördinaten
 let liveMarker = null;
 let liveAccuracyCircle = null;
@@ -27,7 +28,7 @@ function onMapStateChanged() {
 }
 
 // Markers als ingebouwde SVG: geen afbeeldingen van elders nodig, dus ook offline zichtbaar
-const PIN_COLORS = { red: '#CB2B3E', blue: '#2A81CB', green: '#2AAD27', black: '#3D3D3D' };
+const PIN_COLORS = { red: '#CB2B3E', blue: '#2A81CB', green: '#2AAD27', black: '#3D3D3D', orange: '#E8730C' };
 const MARKER_ICON = (color) => L.icon({
     iconUrl: 'data:image/svg+xml,' + encodeURIComponent(
         `<svg xmlns="http://www.w3.org/2000/svg" width="50" height="82" viewBox="0 0 25 41">` +
@@ -155,12 +156,33 @@ function centerOn(latlng, zoom, bottomPadding = 0) {
 /**
  * Toon de eigen fiets (of verberg ze); draggable tijdens het instellen van de locatie
  */
-function setBikeMarker(location, { visible, draggable = false, onDrag = null } = {}) {
+function setBikeMarker(location, { visible, draggable = false, onDrag = null, label = null } = {}) {
     if (bikeMarker) { map.removeLayer(bikeMarker); bikeMarker = null; }
     if (!location || !visible) return null;
     bikeMarker = L.marker([location.lat, location.lng], { icon: MARKER_ICON('green'), draggable }).addTo(map);
     if (onDrag) bikeMarker.on('dragend', () => onDrag(bikeMarker.getLatLng()));
+    if (label) bikeMarker.bindTooltip(label, BIKE_LABEL);
     return bikeMarker;
+}
+
+const BIKE_LABEL = { permanent: true, direction: 'top', offset: [0, -40], className: 'bike-label' };
+
+/**
+ * Toon (of wis) de fiets van de tegenstander
+ */
+function setOpponentBikeMarker(location, label) {
+    if (opponentBikeMarker) { map.removeLayer(opponentBikeMarker); opponentBikeMarker = null; }
+    if (!location) return;
+    opponentBikeMarker = L.marker([location.lat, location.lng], { icon: MARKER_ICON('orange') }).addTo(map).bindTooltip(label, BIKE_LABEL);
+}
+
+/**
+ * Zoom zodat alle gegeven punten in beeld zijn (boven een eventueel onderblad)
+ */
+function fitToPoints(points, bottomPadding = 0) {
+    if (!map || !points.length) return;
+    map.invalidateSize();
+    map.fitBounds(L.latLngBounds(points.map(p => [p.lat, p.lng])), { paddingTopLeft: [48, 72], paddingBottomRight: [48, 24 + bottomPadding], animate: false, maxZoom: 16 });
 }
 
 /**
@@ -480,6 +502,7 @@ function updateExclusionZones() {
 
     if (inverseMask) inverseMask.bringToFront();
     onMapStateChanged();
+    if (typeof UI !== 'undefined') UI.zonesUpdated();
 }
 
 /** De losse uitsluitingslagen voor deze spelgegevens (nog niet getekend) */

@@ -10,9 +10,11 @@ let OPTIONAL_RULE_TEXTS = [];
 const ui = {
     screen: 'loading',      // 'wizard' of 'game'
     tab: 'cards',           // 'map', 'cards' of 'more'
-    sheet: null,            // { type: 'card', cardId, mode, copyId, wijk, three, position } of { type: 'coords' }
+    sheet: null,            // { type: 'card', cardId, mode, copyId, wijk, three, position } of { type: 'coords' | 'tour' | 'found' | 'end' }
     toast: null,
     undoable: false,
+    toastAction: null,      // tik op de melding opent iets: { card, while } of { open: 'found' }
+    toastSticky: false,     // blijft staan tot je ze wegtikt (iets waar jullie op moeten antwoorden)
     legend: false,
     mapCtx: null,           // context op de grote kaart: { cardId, extra, title }
     pin: null,
@@ -121,6 +123,12 @@ const UI = {
     /** Wordt aangeroepen door map.js als zones of live positie veranderen */
     refreshMapStatus() {
         if (mapVisible()) renderMapOverlay();
+    },
+    /** De rode zones zijn opnieuw berekend: het percentage in de Flop en op de server bijwerken */
+    zonesUpdated() {
+        const left = $('#pct-left');
+        if (left) left.textContent = fmtPct(percentOpen(mergedExclusion, false));
+        if (Online.session) Online.reportProgress(percentOpen(mergedExclusion, false));
     }
 };
 
@@ -238,7 +246,10 @@ window.addEventListener('beforeunload', () => {
 });
 
 function showBikeOnMap() {
-    setBikeMarker(Game.bike(), { visible: Game.showBike() });
+    // Is het spel gedaan, dan staan beide fietsen op de kaart
+    const end = gameEnded();
+    setBikeMarker(Game.bike(), { visible: Game.showBike() || !!end, label: end ? 'Jullie fiets' : null });
+    setOpponentBikeMarker(end ? Online.view.opponent.bike : null, 'Fiets tegenstander');
 }
 
 /* ===== Weergave ===== */
@@ -271,10 +282,11 @@ function renderHeader() {
 function renderTabs() {
     const tabs = $('#tabs');
     tabs.hidden = ui.screen !== 'game';
+    updateBadge();
     if (tabs.hidden) return;
-    const flopCount = Game.flop().length;
+    const flopCount = gameEnded() ? 0 : Game.flop().length;   // na het einde valt er niets meer te vragen
     // Online: vragen van de tegenstander die op jullie antwoord wachten gaan voor
-    const asked = theirClaims().length;
+    const asked = waitingCount();
     const badge = asked ? `<span class="count alert" aria-label="${asked} te beantwoorden">${asked}</span>` : flopCount ? `<span class="count">${flopCount}</span>` : '';
     tabs.innerHTML = [['map', 'Kaart'], ['cards', 'Flop'], ['more', 'Meer']].map(([key, label]) =>
         `<button class="tab" role="tab" aria-selected="${ui.tab === key}" data-tab="${key}">
@@ -312,10 +324,11 @@ function iconButton(attrs, icon, label, pressed = null) {
 function renderMapOverlay() {
     const overlay = $('#map-overlay');
     if (!mapVisible()) { overlay.innerHTML = ''; return; }
-    const showBike = Game.showBike();
+    const end = gameEnded();
+    const showBike = Game.showBike() || !!end;
     const ctxCard = ui.mapCtx && Game.card(ui.mapCtx.cardId);
     let zoneChip = '';
-    if (zoneRuleOn()) {
+    if (zoneRuleOn() && !end) {
         const pos = livePosition();
         if (!pos) zoneChip = `<div class="map-chip zone-chip">${liveTrackingEnabled ? 'Wacht op je GPS-positie' : 'Live locatie staat uit'}</div>`;
         else if (isPointExcluded(pos.lat, pos.lng)) zoneChip = '<div class="map-chip zone-chip bad">Uitgesloten zone · geen taken hier</div>';
@@ -329,7 +342,7 @@ function renderMapOverlay() {
         </div>
         <div class="map-tr">
             ${iconButton('data-open="coords"', ICONS.coords, 'Coördinaten')}
-            ${iconButton('id="toggle-bike"', showBike ? ICONS.bikeOn : ICONS.bikeOff, showBike ? 'Fiets verbergen' : 'Toon mijn fiets', showBike)}
+            ${end ? '' : iconButton('id="toggle-bike"', showBike ? ICONS.bikeOn : ICONS.bikeOff, showBike ? 'Fiets verbergen' : 'Toon mijn fiets', showBike)}
             ${ui.pin ? iconButton('id="clear-pin"', ICONS.pinOff, 'Pin wissen') : ''}
             ${iconButton('id="toggle-legend"', ICONS.info, 'Legende', ui.legend)}
         </div>
@@ -337,6 +350,7 @@ function renderMapOverlay() {
             <span><i class="sw sw-area"></i>Uitgesloten</span>
             <span><i class="sw sw-dot"></i>Jij (live)</span>
             <span><i class="sw sw-pin" style="--pin:#2AAD27"></i>Jouw fiets${showBike ? '' : ' (verborgen)'}</span>
+            ${end ? '<span><i class="sw sw-pin" style="--pin:#E8730C"></i>Fiets tegenstander</span>' : ''}
             <span><i class="sw sw-pin" style="--pin:#CB2B3E"></i>WEC (midden)</span>
             <span><i class="sw sw-block" style="--c:rgba(196,138,0,.8)"></i>R40</span>
             <span><i class="sw sw-block" style="--c:rgba(42,111,174,.7)"></i>Leie-Schelde</span>
@@ -363,7 +377,8 @@ function renderCards() {
                 const card = Game.card(s.cardId);
                 const said = s.by === 'them' && (s.answer.copy || s.answer).answer;
                 const meta = s.by === 'them' ? (said ? `Tegenstander · jullie antwoord: ${said}` : 'De tegenstander was eerst') : `Jullie · ${Game.answerText(card, s.answer)}`;
-                return `<button class="row done" data-card="${esc(s.cardId)}"><i class="by-mark ${s.by === 'them' ? 'by-them' : 'by-us'}" aria-label="${s.by === 'them' ? 'Opgelost door de tegenstander' : 'Opgelost door jullie'}"></i><div class="txt"><div class="q">${esc(card.question)}</div><div class="meta">${esc(meta)}</div></div>${ARROW}</button>`;
+                const at = solvedClock(s);
+                return `<button class="row done" data-card="${esc(s.cardId)}"><i class="by-mark ${s.by === 'them' ? 'by-them' : 'by-us'}" aria-label="${s.by === 'them' ? 'Opgelost door de tegenstander' : 'Opgelost door jullie'}"></i><div class="txt"><div class="q">${esc(card.question)}</div><div class="meta">${esc(meta)}</div></div>${at ? `<span class="at mono" title="Speeltijd">${at}</span>` : ''}${ARROW}</button>`;
             }).join('')}</div></section>` : ''}
     </div>`;
 }
@@ -371,6 +386,7 @@ function renderCards() {
 /* ===== Kaartvenster ===== */
 
 function openCard(cardId) {
+    if (ui.toastAction && ui.toastAction.card === cardId) hideToast();
     if (Online.session) { openOnlineCard(cardId); return; }
     const s = Game.solvedOf(cardId);
     const answer = s ? (s.answer.copy || s.answer) : {};
@@ -853,7 +869,7 @@ function renderOverlay() {
     if (ui.screen === 'wizard' && ui.wizard.step === 2) {
         html += wizardLocationSheet().replace('class="sheet"', `class="sheet${sheetEnter}"`);
     } else if (ui.sheet) {
-        const inner = ui.sheet.type === 'card' ? cardSheet() : ui.sheet.type === 'tour' ? tourSheet() : coordsSheet();
+        const inner = { card: cardSheet, tour: tourSheet, found: foundSheet, end: endSheet, coords: coordsSheet }[ui.sheet.type]();
         if (ui.sheet.type === 'card' && !isDesktop() && canShowBigMap()) {
             html += `<button class="map-btn big-map-btn" id="ctx-big" aria-label="Groot op de kaart" title="Groot op de kaart"><svg viewBox="0 0 24 24" aria-hidden="true">${ICONS.expand}</svg></button>`;
         }
@@ -868,8 +884,10 @@ function renderOverlay() {
 }
 
 function toastHtml(enter) {
-    return `<div class="toast${enter}" role="status"><button class="toast-text" id="toast-close" aria-label="Melding sluiten">${esc(ui.toast)}</button>${ui.undoable ? '<button id="undo">Ongedaan maken</button>' : ''}
-        <i class="toast-timer" style="animation-duration:${TOAST_MS}ms;animation-delay:-${Date.now() - ui.toastStart}ms" aria-hidden="true"></i></div>`;
+    // Met een actie: tik opent waar de melding over gaat. Blijvende meldingen hebben een kruisje in plaats van een aflopende balk.
+    return `<div class="toast${enter}${ui.toastAction ? ' act' : ''}" role="status"><button class="toast-text" id="toast-close" ${ui.toastAction ? '' : 'aria-label="Melding sluiten"'}>${esc(ui.toast)}</button>${ui.undoable ? '<button id="undo">Ongedaan maken</button>' : ''}
+        ${ui.toastSticky ? '<button class="toast-x" id="toast-x" aria-label="Melding sluiten">×</button>'
+            : `<i class="toast-timer" style="animation-duration:${TOAST_MS}ms;animation-delay:-${Date.now() - ui.toastStart}ms" aria-hidden="true"></i>`}</div>`;
 }
 
 /** Enkel de melding tekenen en het onderblad met rust laten (zie hideToast: wat je intikte blijft staan) */
@@ -883,12 +901,14 @@ function renderToastOnly() {
 
 const TOAST_MS = 4500;
 let toastTimer = null;
-function showToast(text, undoable) {
+function showToast(text, undoable, { sticky = false, action = null } = {}) {
     ui.toast = text;
     ui.undoable = undoable;
+    ui.toastAction = action;
+    ui.toastSticky = sticky;
     ui.toastStart = Date.now();
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(hideToast, TOAST_MS);
+    if (!sticky) toastTimer = setTimeout(hideToast, TOAST_MS);
 }
 
 /**
@@ -898,6 +918,8 @@ function showToast(text, undoable) {
 function hideToast() {
     ui.toast = null;
     ui.undoable = false;
+    ui.toastAction = null;
+    ui.toastSticky = false;
     clearTimeout(toastTimer);
     lastToast = null;
     const toast = $('.toast');
@@ -1083,7 +1105,12 @@ document.addEventListener('click', (event) => {
     // Tik op de kaart boven een kaartvenster: zelfde als "Groot op de kaart"
     if (t.classList.contains('scrim') && canShowBigMap()) { openBigMap(); return; }
     if (t.matches('[data-close]')) { closeSheet(); return; }
-    if (t.id === 'toast-close') { hideToast(); return; }
+    if (t.id === 'toast-close' || t.id === 'toast-x') {
+        const action = t.id === 'toast-close' ? ui.toastAction : null;
+        hideToast();
+        if (action) runToastAction(action);
+        return;
+    }
     if (t.id === 'undo') {
         if (Game.undo()) { showToast('Ongedaan gemaakt', false); showBikeOnMap(); render(); scheduleZoneUpdate(); }
         return;
@@ -1179,7 +1206,7 @@ document.addEventListener('click', (event) => {
         ui.wizard.zoneLock = zoneRuleOn();
         // Een link waarmee je wou meedoen terwijl er nog een spel liep
         if (ui.invite) { ui.wizard.joinCode = ui.invite.key ? `${ui.invite.code}.${ui.invite.key}` : ui.invite.code; ui.invite = null; }
-        clearCardContext(); setPinMarker(null); setBikeMarker(null);
+        clearCardContext(); setPinMarker(null); setBikeMarker(null); setOpponentBikeMarker(null);
         updateExclusionZones();
         render(); fitToField();
         return;

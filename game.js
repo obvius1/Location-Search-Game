@@ -304,7 +304,7 @@ const Game = {
             const { card, ...rest } = answer.copy;
             return { copy: { cardId: deck[card].id, ...rest } };
         };
-        const solved = view.solved.filter(s => deck[s.i]).map(s => ({ cardId: deck[s.i].id, by: s.by, answer: local(s.answer) }));
+        const solved = view.solved.filter(s => deck[s.i]).map(s => ({ cardId: deck[s.i].id, by: s.by, answer: local(s.answer), at: s.at }));
 
         this.cm = cm;
         const data = {

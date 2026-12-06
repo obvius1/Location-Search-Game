@@ -1,6 +1,6 @@
 // Test van de spelserver: speelt een volledig spel met twee teams tegen een draaiende server
 // (standaard http://localhost:8787, start die met `npm run dev`) en kijkt bij elk antwoord na dat
-// er niets van het andere team in zit.
+// er niets van het andere team in zit. Pas als het spel gedaan is, mag de fiets van het andere team mee.
 //
 //   node server/test-api.mjs [adres]
 
@@ -16,7 +16,11 @@ const SECRETS = [
     { bike: { lat: 51.040861, lng: 3.746895 }, straat: 'Verborgenlaan Beta', seeker: { lat: 51.043518, lng: 3.708264 } }
 ];
 const keys = [];
-const fingerprints = (t) => [String(SECRETS[t].bike.lat), String(SECRETS[t].bike.lng), SECRETS[t].straat, String(SECRETS[t].seeker.lat), String(SECRETS[t].seeker.lng), keys[t]].filter(Boolean);
+let gameOver = false;   // na het einde krijgen beide teams elkaars fiets te zien; al de rest blijft geheim
+const fingerprints = (t) => [
+    ...(gameOver ? [] : [String(SECRETS[t].bike.lat), String(SECRETS[t].bike.lng)]),
+    SECRETS[t].straat, String(SECRETS[t].seeker.lat), String(SECRETS[t].seeker.lng), keys[t]
+].filter(Boolean);
 
 async function call(team, method, path, body) {
     const response = await fetch(BASE + path, {
@@ -67,10 +71,13 @@ const flopNow = (solvedOrder) => {
 const checklist = (t) => ({ photos: {}, notes: { straat: SECRETS[t].straat, eenrichting: t ? 'Nee' : 'Ja', boom: 'Ja' } });
 
 assert((await call(0, 'POST', G + '/bike', { location: { lat: 51.2, lng: 3.72 }, checklist: checklist(0) })).status === 400, 'fiets buiten het speelveld wordt geweigerd');
-assert((await call(0, 'POST', G + '/bike', { location: SECRETS[0].bike, checklist: checklist(0) })).status === 200, 'team 1 verstopt zijn fiets');
+const alone = await call(0, 'POST', G + '/bike', { location: SECRETS[0].bike, checklist: checklist(0) });
+assert(alone.status === 200 && alone.data.startedAt === null, 'team 1 verstopt zijn fiets; de klok loopt nog niet');
+assert((await call(0, 'POST', G + '/found', {})).status === 409, 'geen "fiets gevonden" voor het spel gestart is');
 assert((await call(0, 'POST', G + '/claim', { card: flopNow([])[0], payload: {} })).status === 409, 'geen vragen voor beide fietsen verstopt zijn');
 const hidden = await call(1, 'POST', G + '/bike', { location: SECRETS[1].bike, checklist: checklist(1) });
 assert(hidden.status === 200 && hidden.data.bike.lat === SECRETS[1].bike.lat && hidden.data.opponent.hidden, 'team 2 verstopt zijn fiets en ziet zijn eigen fiets terug');
+assert(Number.isFinite(hidden.data.startedAt) && Math.abs(hidden.data.now - hidden.data.startedAt) < 5000, 'beide fietsen verstopt: de klok loopt');
 
 // --- Regels rond één vraag ---
 const first = flopNow([]).find(i => deck[i].answerType === 'dampoort' || deck[i].answerType === 'r40' || deck[i].answerType === 'leie-schelde' || deck[i].answerType === 'edgeDistance') ?? flopNow([])[0];
@@ -137,7 +144,59 @@ for (let turn = 0; stuck < 2 && turn < 200; turn++) {
 }
 const remaining = flopNow(order);
 assert(remaining.every(i => deck[i].answerType === 'copyQuestion'), `alle kaarten zijn opgelost (over: ${remaining.length})`);
-const unchanged = await call(0, 'GET', G + `/state?v=${(await call(0, 'GET', G + '/state')).data.v}`);
-assert(Object.keys(unchanged.data).length === 1, 'zonder wijziging stuurt de server enkel het versienummer');
+
+// --- Tijden, aanwezigheid en het zoekgebied ---
+a = (await call(0, 'GET', G + '/state')).data;
+assert(a.solved.every(s => Number.isFinite(s.at) && s.at >= a.startedAt), 'elke opgeloste kaart heeft een tijdstip');
+assert(a.ended === null && a.found.us === null && a.found.them === null, 'het spel loopt nog');
+assert(!('bike' in a.opponent) && !('pct' in a.opponent), 'tijdens het spel zit er niets over de fiets of het zoekgebied van de tegenstander in de stand');
+assert(Number.isFinite(a.opponent.seen) && a.opponent.seen < 30, 'de stand zegt dat de tegenstander de app open heeft');
+const unchanged = await call(0, 'GET', G + `/state?v=${a.v}`);
+assert(JSON.stringify(Object.keys(unchanged.data)) === '["v","seen"]' && unchanged.data.seen < 30, 'zonder wijziging stuurt de server enkel het versienummer en of de tegenstander de app open heeft');
+assert((await call(1, 'POST', G + '/progress', { pct: 150 })).status === 400, 'een onmogelijk percentage wordt geweigerd');
+const progress = await call(0, 'POST', G + '/progress', { pct: 12.34 });
+assert(progress.status === 200 && progress.data.v === a.v, 'het zoekgebied melden verandert de stand niet');
+assert((await call(1, 'POST', G + '/progress', { pct: 40 })).status === 200, 'team 2 meldt zijn zoekgebied');
+let b = (await call(1, 'GET', G + '/state')).data;
+assert(b.pct === 40 && !('pct' in b.opponent), 'elk team ziet enkel zijn eigen zoekgebied');
+
+// --- Fiets gevonden: melden, ontkennen, intrekken, bevestigen ---
+const near = { lat: SECRETS[1].bike.lat + 0.0001, lng: SECRETS[1].bike.lng };   // een tiental meter van de fiets van team 2
+assert((await call(1, 'POST', G + '/confirm', {})).status === 409, 'bevestigen zonder melding kan niet');
+const claimedFound = await call(0, 'POST', G + '/found', { position: near });
+assert(claimedFound.status === 200 && Number.isFinite(claimedFound.data.found.us.at) && !('distance' in claimedFound.data.found.us), 'team 1 meldt dat het de fiets vond en krijgt geen afstand terug');
+assert((await call(0, 'POST', G + '/found', { position: near })).status === 200, 'dezelfde melding nog eens sturen mag');
+assert((await call(0, 'POST', G + '/confirm', {})).status === 409, 'je kan je eigen melding niet zelf bevestigen');
+b = (await call(1, 'GET', G + '/state')).data;
+assert(b.found.them && b.found.them.distance > 5 && b.found.them.distance < 20 && !('position' in b.found.them), `team 2 ziet hoe ver hun gsm van zijn fiets staat (${b.found.them && b.found.them.distance} m), niet waar`);
+assert((await call(1, 'POST', G + '/deny', {})).status === 200, 'team 2 ontkent');
+a = (await call(0, 'GET', G + '/state')).data;
+assert(a.found.us === null && a.denied.length === 1 && a.ended === null, 'team 1 ziet dat er ontkend werd; het spel loopt verder');
+assert((await call(1, 'POST', G + '/deny', {})).status === 409, 'twee keer ontkennen kan niet');
+assert((await call(0, 'POST', G + '/found', {})).status === 200, 'melden zonder positie kan ook');
+b = (await call(1, 'GET', G + '/state')).data;
+assert(b.found.them && b.found.them.distance === null, 'zonder positie is de afstand onbekend');
+assert((await call(0, 'POST', G + '/unfound', {})).status === 200, 'team 1 trekt zijn melding in');
+assert((await call(0, 'POST', G + '/unfound', {})).status === 409, 'twee keer intrekken kan niet');
+assert((await call(1, 'POST', G + '/confirm', {})).status === 409, 'een ingetrokken melding kan niet bevestigd worden');
+
+// --- Het einde ---
+assert((await call(0, 'POST', G + '/found', { position: near })).status === 200, 'team 1 meldt opnieuw');
+gameOver = true;
+const confirmed = await call(1, 'POST', G + '/confirm', {});
+b = confirmed.data;
+assert(confirmed.status === 200 && b.ended.winner === 'them' && Number.isFinite(b.ended.at), 'team 2 bevestigt: team 1 wint');
+assert(b.opponent.bike.lat === SECRETS[0].bike.lat && b.opponent.bike.lng === SECRETS[0].bike.lng && b.opponent.pct === 12.3, 'na het einde ziet team 2 de fiets en het zoekgebied van team 1');
+a = (await call(0, 'GET', G + '/state')).data;
+assert(a.ended.winner === 'us' && a.opponent.bike.lat === SECRETS[1].bike.lat && a.opponent.pct === 40 && a.found.us === null, 'team 1 ziet dat het won, en de fiets van team 2');
+assert(a.claims.length === 0, 'na het einde lopen er geen vragen meer');
+for (const [action, body] of [['claim', { card: remaining[0] ?? 0, payload: {} }], ['found', {}], ['unfound', {}], ['confirm', {}], ['deny', {}], ['bike', { location: SECRETS[0].bike, checklist: checklist(0) }], ['approve', { card: 0 }]]) {
+    assert((await call(0, 'POST', G + '/' + action, body)).status === 409, `na het einde kan "${action}" niet meer`);
+}
+assert((await call(0, 'POST', G + '/progress', { pct: 9 })).status === 200, 'het zoekgebied kan na het einde nog bijgewerkt worden');
+b = (await call(1, 'GET', G + `/state?v=${b.v}`)).data;
+assert(b.opponent && b.opponent.pct === 9, 'de eindstand van de tegenstander werkt bij');
+const late = await call(0, 'POST', G + '/join', {});
+assert(late.status === 200 && late.data.team === 0, 'een teamgenoot kan na het einde nog meedoen om de eindstand te zien');
 
 console.log(`OK: ${checks} controles, ${order.length} kaarten opgelost in spel ${code}, geen enkel geheim gelekt.`);

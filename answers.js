@@ -140,7 +140,7 @@ const Answers = {
             const photo = PHOTO_QUESTIONS.find(([re]) => re.test(q));
             return { kind: 'big', small: true, photo: true, text: `Stuur je foto ${photo ? photo[1] : ''}`.trim(), why: 'Die nam je bij het verstoppen. Je vindt hem in je galerij.' };
         }
-        return { kind: 'text', text: 'Stuur het bewijs van de taak door.' };
+        return { kind: 'text', task: true, text: 'Stuur het bewijs van de taak door.' };
     },
 
     /** Afstandsvraag: staat de fiets binnen de straal van hun positie? */
@@ -275,6 +275,7 @@ const Answers = {
                 return { answer: { answer: this.wijk(bike, p.wijk).yes ? 'Ja' : 'Nee', wijk: p.wijk } };
         }
         const info = this.hide(card, bike, checklist);
+        if (info.task) return { answer: {} };   // enkel een taak, geen vraag: er valt niets te antwoorden
         if (info.kind !== 'big') return { error: info.text || 'Deze vraag kan niet beantwoord worden.' };
         // Foto's gaan via de chat: daar is geen antwoord om door te geven
         return { answer: info.photo ? {} : { answer: info.text } };

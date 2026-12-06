@@ -55,6 +55,8 @@ h1, h2, h3 { font-family: var(--f-head); font-stretch: 75%; font-weight: 800; li
 .stage { position: relative; flex: 1; min-height: 0; }
 #map { position: absolute; inset: 0; z-index: 1; background: var(--tint); }
 .panel { position: absolute; inset: 0; z-index: 1100; overflow-y: auto; background: var(--paper); }
+/* Een melding bovenaan mag de eerste regels van het paneel niet bedekken (een blijvende melding staat er lang) */
+.panel { padding-top: var(--toast-h, 0px); }
 .pad { padding: 16px; display: flex; flex-direction: column; gap: 18px; max-width: 640px; margin: 0 auto; }
 
 /* Tabbalk */
@@ -111,6 +113,18 @@ h1, h2, h3 { font-family: var(--f-head); font-stretch: 75%; font-weight: 800; li
 .row.done .q { color: var(--muted); }
 .row .state { font-size: 14px; font-weight: 700; color: var(--water); }
 .row.asked { border-left: 5px solid var(--accent); padding-left: 10px; }
+.row .at { flex: none; font-size: 13px; color: var(--muted); }
+/* Stand bovenaan de flop: drie cijfers op een rij, gescheiden door haarlijnen */
+.score { display: grid; grid-template-columns: repeat(3, 1fr); border-top: 2px solid var(--ink); border-bottom: 1px solid var(--line); }
+.score div { display: flex; flex-direction: column; padding: 8px 8px 8px 0; min-width: 0; }
+.score div + div { border-left: 1px solid var(--line); padding-left: 10px; }
+.score strong { font-family: var(--f-head); font-stretch: 75%; font-weight: 800; font-size: 28px; line-height: 1.1; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.score span { font-size: 13px; color: var(--muted); }
+.end-table { width: 100%; border-collapse: collapse; }
+.end-table th, .end-table td { text-align: left; padding: 9px 10px 9px 0; border-bottom: 1px solid var(--line); vertical-align: baseline; }
+.end-table thead th { font-size: 13px; font-weight: 400; color: var(--muted); border-bottom: 2px solid var(--ink); }
+.end-table tbody th { font-weight: 400; color: var(--muted); }
+.end-table td { font-weight: 700; }
 .option .d { margin-left: auto; font-weight: 400; font-size: 14px; color: var(--muted); }
 .why { color: var(--muted); }
 .import-code { width: 100%; resize: vertical; font-size: 13px; word-break: break-all; }
@@ -168,6 +182,8 @@ h1, h2, h3 { font-family: var(--f-head); font-stretch: 75%; font-weight: 800; li
 /* ===== Melding: bovenaan onder de kopbalk, tik om te sluiten ===== */
 .toast { position: absolute; left: 0; right: 0; top: 0; z-index: 1400; background: var(--accent); color: var(--on-accent); padding: 8px 8px 8px 16px; display: flex; align-items: center; gap: 8px; border-bottom: 2px solid var(--ink); font-size: 15px; }
 .toast .toast-text { flex: 1; min-width: 0; border: 0; background: none; color: inherit; text-align: left; padding: 6px 0; font-weight: 700; }
+.toast.act .toast-text { text-decoration: underline; text-underline-offset: 3px; }
+.toast .toast-x { flex: none; width: 40px; height: 40px; border: 0; background: none; color: inherit; font-size: 24px; line-height: 1; }
 .toast #undo { flex: none; border: 1.5px solid var(--on-accent); border-radius: 6px; background: none; color: var(--on-accent); font-weight: 700; padding: 8px 10px; }
 .toast-timer { position: absolute; left: 0; bottom: 0; height: 4px; width: 100%; background: var(--ink); transform-origin: left; animation-name: toast-timer; animation-timing-function: linear; animation-fill-mode: both; }
 @keyframes toast-timer { from { transform: scaleX(1); } to { transform: scaleX(0); } }
@@ -203,6 +219,8 @@ h1, h2, h3 { font-family: var(--f-head); font-stretch: 75%; font-weight: 800; li
 /* Leaflet: labels en markers */
 .map-side-label span { display: block; text-align: center; font-family: var(--f-head); font-stretch: 75%; font-weight: 800; font-size: 20px; color: #111417; text-shadow: 0 0 3px #fff, 0 0 3px #fff, 0 0 3px #fff; white-space: nowrap; }
 .neighborhood-label { background: none; border: none; }
+.leaflet-tooltip.bike-label { border: 1.5px solid #111417; border-radius: 0; box-shadow: none; padding: 2px 6px; font-family: var(--f-body); font-size: 13px; font-weight: 700; color: #111417; background: #fff; }
+.leaflet-tooltip.bike-label::before { display: none; }
 .neighborhood-label-text { text-align: center; font-size: 12px; font-weight: 700; color: #111417; text-shadow: 0 0 3px #fff, 0 0 3px #fff; white-space: nowrap; }
 .neighborhood-label-text .theft-count { font-family: var(--f-head); font-stretch: 75%; font-size: 16px; font-weight: 800; font-variant-numeric: tabular-nums; }
 .leaflet-control-zoom { margin-bottom: 8px !important; margin-right: 8px !important; }
@@ -252,7 +270,7 @@ h1, h2, h3 { font-family: var(--f-head); font-stretch: 75%; font-weight: 800; li
     .tab { flex-direction: row; justify-content: center; gap: 8px; min-height: 0; height: 100%; padding: 0 12px; font-size: 14px; }
     .tab svg { width: 20px; height: 20px; }
     .tab .count { position: static; margin-left: 2px; }
-    .panel { left: auto; top: var(--side-tabs); width: var(--side); border-left: 1px solid var(--line); }
+    .panel { left: auto; top: var(--side-tabs); width: var(--side); border-left: 1px solid var(--line); padding-top: 0; }
     .scrim { display: none; }
     .sheet, .sheet.card-sheet, .sheet.tour-sheet { left: auto; right: 0; top: var(--side-tabs); bottom: 0; width: var(--side); height: auto; max-height: none; border-top: 0; border-left: 1px solid var(--line); }
     .app.wizard .panel, .app.wizard .sheet { top: 0; }
