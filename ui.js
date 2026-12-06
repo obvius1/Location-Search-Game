@@ -285,9 +285,9 @@ function renderTabs() {
     updateBadge();
     if (tabs.hidden) return;
     const flopCount = gameEnded() ? 0 : Game.flop().length;   // na het einde valt er niets meer te vragen
-    // Online: vragen van de tegenstander die op jullie antwoord wachten gaan voor
+    // Online: wat op jullie wacht (een antwoord dat nog ingevuld moet worden, "fiets gevonden") gaat voor
     const asked = waitingCount();
-    const badge = asked ? `<span class="count alert" aria-label="${asked} te beantwoorden">${asked}</span>` : flopCount ? `<span class="count">${flopCount}</span>` : '';
+    const badge = asked ? `<span class="count alert" aria-label="${asked} wacht op jullie">${asked}</span>` : flopCount ? `<span class="count">${flopCount}</span>` : '';
     tabs.innerHTML = [['map', 'Kaart'], ['cards', 'Flop'], ['more', 'Meer']].map(([key, label]) =>
         `<button class="tab" role="tab" aria-selected="${ui.tab === key}" data-tab="${key}">
             <svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[key]}</svg>${label}${key === 'cards' ? badge : ''}
@@ -366,7 +366,7 @@ function renderCards() {
         const list = flop.filter(c => c.phase === phase);
         return `<section class="block"><h2 class="head"><i class="line-mark lm${phase}"></i><span style="white-space:nowrap">${PHASES[phase]}</span><span class="n">${list.length} in flop · ${Game.deckLeft(phase)} in deck</span></h2>
             ${list.length ? `<div class="list">${list.map(c => `<button class="row" data-card="${esc(c.id)}">
-                <div class="txt"><div class="q">${esc(c.question)}</div><div class="meta">${esc(c.task)}</div>${claimMeta(c.id)}</div>${ARROW}</button>`).join('')}</div>`
+                <div class="txt"><div class="q">${esc(c.question)}</div><div class="meta">${esc(c.task)}</div></div>${ARROW}</button>`).join('')}</div>`
                 : '<p class="why">Geen kaarten meer in deze fase.</p>'}</section>`;
     };
     const solved = [...Game.solved()].reverse();
@@ -376,7 +376,8 @@ function renderCards() {
             <div class="list">${solved.map(s => {
                 const card = Game.card(s.cardId);
                 const said = s.by === 'them' && (s.answer.copy || s.answer).answer;
-                const meta = s.by === 'them' ? (said ? `Tegenstander · jullie antwoord: ${said}` : 'De tegenstander was eerst') : `Jullie · ${Game.answerText(card, s.answer)}`;
+                const meta = s.by === 'them' ? (said ? `Tegenstander · jullie antwoord: ${said}` : 'De tegenstander was eerst')
+                    : Online.session && Game.needsAnswer(s) ? 'Jullie · antwoord nog invullen' : `Jullie · ${Game.answerText(card, s.answer)}`;
                 const at = solvedClock(s);
                 return `<button class="row done" data-card="${esc(s.cardId)}"><i class="by-mark ${s.by === 'them' ? 'by-them' : 'by-us'}" aria-label="${s.by === 'them' ? 'Opgelost door de tegenstander' : 'Opgelost door jullie'}"></i><div class="txt"><div class="q">${esc(card.question)}</div><div class="meta">${esc(meta)}</div></div>${at ? `<span class="at mono" title="Speeltijd">${at}</span>` : ''}${ARROW}</button>`;
             }).join('')}</div></section>` : ''}
@@ -387,19 +388,49 @@ function renderCards() {
 
 function openCard(cardId) {
     if (ui.toastAction && ui.toastAction.card === cardId) hideToast();
-    if (Online.session) { openOnlineCard(cardId); return; }
     const s = Game.solvedOf(cardId);
     const answer = s ? (s.answer.copy || s.answer) : {};
     const pos = answer.position || livePosition();
     ui.sheet = {
-        type: 'card', cardId, mode: s ? s.by : null,
+        type: 'card', cardId, mode: s ? s.by : null, solved: !!s,
         copyId: s && s.answer.copy ? s.answer.copy.cardId : null,
         wijk: answer.wijk || '',
         three: answer.three ? [...answer.three] : ['', '', ''],
         position: pos ? fmtCoord(pos) : '',
-        error: null
+        // Wat jij overneemt van de tegenstander als zij eerst waren: hun coördinaten, wijk of 3 wijken
+        oppPos: '', hideWijk: '', hideThree: ['', '', ''],
+        error: null, busy: false, gpsBusy: false
     };
     showSheetContext();
+}
+
+/**
+ * Zet het open kaartvenster gelijk met de stand. Online kan het andere team (of een teamgenoot) de
+ * kaart intussen oplossen of terugzetten. Geeft true als het venster daardoor iets anders toont.
+ */
+function syncSheetMode() {
+    const sh = ui.sheet;
+    const s = Game.solvedOf(sh.cardId);
+    const before = `${sh.mode}|${sh.copyId}`;
+    if (s) {
+        sh.mode = s.by;
+        if (s.answer.copy) sh.copyId = s.answer.copy.cardId;
+    } else if (sh.solved) {
+        sh.mode = null;
+        sh.copyId = null;
+    }
+    sh.solved = !!s;
+    return before !== `${sh.mode}|${sh.copyId}`;
+}
+
+function clearHideInputs() {
+    Object.assign(ui.sheet, { oppPos: '', hideWijk: '', hideThree: ['', '', ''] });
+}
+
+/** Wat jij invulde van de tegenstander, om op de kaart te tonen */
+function hideExtra() {
+    const sh = ui.sheet;
+    return { position: parseCoords(sh.oppPos), wijk: sh.hideWijk || '', three: (sh.hideThree || []).filter(Boolean) };
 }
 
 function sheetTarget() {
@@ -417,8 +448,7 @@ function showSheetContext() {
     const target = sheetTarget();
     if (target.answerType === 'copyQuestion') { clearCardContext(); return; }
     // Aan de kant van de tegenstander tekenen we pas iets als jij hun gegevens invult
-    // (online weet je wel al welke 3 wijken ze noemen)
-    showCardContext(target, ui.sheet.mode === 'them' ? { position: null, three: ui.sheet.theirThree || [] } : sheetExtra());
+    showCardContext(target, ui.sheet.mode === 'them' ? hideExtra() : sheetExtra());
 }
 
 function fitAboveSheet() {
@@ -440,16 +470,15 @@ function sheetNavList(cardId) {
 }
 
 function cardSheet() {
-    if (Online.session) return onlineCardSheet();
     const html = cardSheetMain();
     const cardId = ui.sheet.cardId;
-    if (!Game.solvedOf(cardId)) return html;
+    if (!Game.solvedOf(cardId) || onlineWait()) return html;
     // Opgeloste kaart: terugzetten als er per ongeluk iets verkeerd gekozen werd
     const copier = Game.copiedBy(cardId);
     return html + `<section class="block reopen"><h2 class="head" style="font-size:17px">Verkeerd gekozen?</h2>
         ${copier
             ? `<p class="why">Deze vraag werd gekopieerd met “${esc(copier.question)}”. Zet eerst die kaart terug in de flop.</p>`
-            : `<p class="why">Zet de kaart terug in de flop. Het antwoord en de zone verdwijnen, en de kaart die in de plaats kwam gaat terug naar het deck.</p>
+            : `<p class="why">${Online.session ? 'De kaart gaat bij beide teams terug in de flop.' : 'Zet de kaart terug in de flop.'} Het antwoord en de zone verdwijnen, en de kaart die in de plaats kwam gaat terug naar het deck.</p>
                <button class="btn btn-quiet" data-reopen="${esc(cardId)}">Terug in de flop</button>`}</section>`;
 }
 
@@ -474,11 +503,20 @@ function cardSheetMain() {
     const back = s ? '' : '<button class="link" data-mode="">← Andere keuze</button>';
     const error = sh.error ? `<div class="note bad">${esc(sh.error)}</div>` : '';
 
+    // Online: het spel is gedaan of kan nog niet beginnen. De kaart is dan enkel om te lezen.
+    const wait = onlineWait();
+    if (wait) {
+        const summary = !s ? '' : s.by === 'us'
+            ? `<div class="field"><span class="label">Antwoord van de tegenstander</span><div class="answer-big small">${esc(Game.answerText(card, s.answer))}</div></div>`
+            : '<p class="why">Deze kaart is opgelost door de tegenstander.</p>';
+        return sheetHead(card, !s) + summary + `<div class="status-line">${wait}</div>`;
+    }
+
     if (!sh.mode) {
         const pos = livePosition();
         const ruleNote = zoneRuleOn() && pos && isPointExcluded(pos.lat, pos.lng)
             ? '<div class="note bad"><strong>Je staat in een uitgesloten zone.</strong> Volgens de optionele regel doe je deze taak hier niet.</div>' : '';
-        return head + ruleNote + `<div class="field sheet-foot"><span class="label">Wie deed de taak eerst?</span>
+        return head + ruleNote + error + `<div class="field sheet-foot"><span class="label">Wie deed de taak eerst?</span>
             <div class="pair"><button class="btn btn-main" data-mode="us">Wij</button><button class="btn" data-mode="them">De tegenstander</button></div></div>`;
     }
 
@@ -500,7 +538,7 @@ function cardSheetMain() {
             const current = s && s.by === 'us' && s.answer.copy ? s.answer.copy : null;
             return head + chosen + error + seekControls(copied, current) + reselect;
         }
-        return head + chosen + `<div class="field"><span class="label">Jouw antwoord over je fiets</span>${hideBlock(copied)}</div>` +
+        return head + chosen + error + `<div class="field"><span class="label">Jouw antwoord over je fiets</span>${hideBlock(copied)}</div>` +
             (s ? '<p class="why">Deze kaart is opgelost door de tegenstander.</p>' : `${reselect}<div class="sheet-foot"><button class="btn btn-main" data-them-done>Geantwoord, kaart uit de flop</button></div>`);
     }
 
@@ -508,7 +546,7 @@ function cardSheetMain() {
         const current = s && s.by === 'us' ? s.answer : null;
         return head + error + seekControls(card, current) + back;
     }
-    return head + `<div class="field"><span class="label">Jouw antwoord over je fiets</span>${hideBlock(card)}</div>
+    return head + error + `<div class="field"><span class="label">Jouw antwoord over je fiets</span>${hideBlock(card)}</div>
         ${s ? '<p class="why">Deze kaart is opgelost door de tegenstander.</p>' : `${back}<div class="sheet-foot"><button class="btn btn-main" data-them-done>Geantwoord, kaart uit de flop</button></div>`}`;
 }
 
@@ -525,6 +563,7 @@ function seekControls(card, current) {
     if (Game.needsPosition(card)) {
         extra = `<div class="field"><label for="seek-pos">Jouw positie (stuur door naar de tegenstander)</label>
             <div class="inline"><input class="input mono" id="seek-pos" value="${esc(sh.position)}" placeholder="51.0543, 3.7234" inputmode="decimal"><button class="btn" id="copy-seek-pos">Kopieer</button></div>
+            <button class="link" id="seek-gps" ${sh.gpsBusy ? 'disabled' : ''}>${sh.gpsBusy ? 'GPS zoeken…' : 'Gebruik mijn GPS'}</button>
             ${canShowBigMap() ? '<button class="link" id="plan-pos">Probeer een plek op de kaart</button>' : ''}
             ${Game.wijkFromPosition(card) ? `<p class="why" id="seek-wijk-info">${seekWijkInfo(card)}</p>` : ''}</div>`;
     }
@@ -560,13 +599,16 @@ function seekWijkInfo(card) {
 /** Wat jij antwoordt over je fiets als de tegenstander eerst was */
 function hideBlock(card) {
     const info = Game.hideAnswer(card);
+    const sh = ui.sheet;
+    // Wat je intikte staat in ui.sheet: online tekent de app het venster opnieuw als de stand verandert
+    const opp = `value="${esc(sh.oppPos || '')}"`;
     switch (info.kind) {
         case 'big': return `<div class="answer-big ${info.tone || ''} ${info.small ? 'small' : ''}">${esc(info.text)}</div>${info.why ? `<p class="why">${esc(info.why)}</p>` : ''}`;
         case 'valid': return `<div class="field"><span class="label">${esc(info.label)}</span>${validList(info.valid, info.invalid)}</div>`;
-        case 'distance': return `<div class="field"><label for="opp-pos">Coördinaten die de tegenstander stuurt</label><input class="input mono" id="opp-pos" placeholder="51.0543, 3.7234" inputmode="decimal" data-radius="${info.radius}"></div><div id="dist-out" class="block"></div>`;
-        case 'coords': return `<div class="field"><label for="opp-pos">Coördinaten die de tegenstander stuurt</label><input class="input mono" id="opp-pos" placeholder="51.0543, 3.7234" inputmode="decimal"></div><div id="coords-out" class="block"></div>`;
-        case 'wijk': return `<div class="field"><label for="hide-wijk">Wijk die de tegenstander noemt</label>${wijkSelect('hide-wijk', '')}</div><div id="wijk-out" class="block"></div>`;
-        case 'elim': return [0, 1, 2].map(i => `<div class="field"><label for="hide-elim-${i}">Wijk ${i + 1}</label>${wijkSelect(`hide-elim-${i}`, '', 'hide-elim')}</div>`).join('') + '<div id="elim-out" class="block"></div>';
+        case 'distance': return `<div class="field"><label for="opp-pos">Coördinaten die de tegenstander stuurt</label><input class="input mono" id="opp-pos" ${opp} placeholder="51.0543, 3.7234" inputmode="decimal" data-radius="${info.radius}"></div><div id="dist-out" class="block"></div>`;
+        case 'coords': return `<div class="field"><label for="opp-pos">Coördinaten die de tegenstander stuurt</label><input class="input mono" id="opp-pos" ${opp} placeholder="51.0543, 3.7234" inputmode="decimal"></div><div id="coords-out" class="block"></div>`;
+        case 'wijk': return `<div class="field"><label for="hide-wijk">Wijk die de tegenstander noemt</label>${wijkSelect('hide-wijk', sh.hideWijk || '')}</div><div id="wijk-out" class="block"></div>`;
+        case 'elim': return [0, 1, 2].map(i => `<div class="field"><label for="hide-elim-${i}">Wijk ${i + 1}</label>${wijkSelect(`hide-elim-${i}`, (sh.hideThree || [])[i] || '', 'hide-elim')}</div>`).join('') + '<div id="elim-out" class="block"></div>';
         default: return `<p>${esc(info.text || '')}</p>`;
     }
 }
@@ -873,7 +915,7 @@ function renderOverlay() {
         if (ui.sheet.type === 'card' && !isDesktop() && canShowBigMap()) {
             html += `<button class="map-btn big-map-btn" id="ctx-big" aria-label="Groot op de kaart" title="Groot op de kaart"><svg viewBox="0 0 24 24" aria-hidden="true">${ICONS.expand}</svg></button>`;
         }
-        html += `<div class="scrim" data-close></div><div class="sheet${sheetEnter}${ui.sheet.type === 'card' ? ' card-sheet' : ui.sheet.type === 'tour' ? ' card-sheet tour-sheet' : ''}" role="dialog" aria-modal="true">${inner}</div>`;
+        html += `<div class="scrim" data-close></div><div class="sheet${sheetEnter}${ui.sheet.type === 'card' ? ' card-sheet' : ui.sheet.type === 'tour' ? ' card-sheet tour-sheet' : ''}${ui.sheet.type === 'card' && ui.sheet.busy ? ' busy' : ''}" role="dialog" aria-modal="true">${inner}</div>`;
     }
     $('#overlay').innerHTML = html;
     // Schuif de kaartchips onder de melding, zodat het percentage zichtbaar blijft
@@ -986,12 +1028,32 @@ function answerFromSheet(label) {
     }
     if (target.answerType === 'eliminateNeighborhood') answer.three = [...sh.three];
     const payload = card.answerType === 'copyQuestion' ? { copy: { cardId: sh.copyId, ...answer } } : answer;
-    const drawn = Game.solve(card, 'us', payload);
     const text = card.answerType === 'copyQuestion'
         ? `Gekopieerd: ${label === '__task' ? 'ontvangen' : Game.answerText(target, answer)}`
         : label === '__task' ? 'Taak voltooid' : `${Game.answerText(card, answer)} · kaart bijgewerkt`;
     // Een antwoord dat de kaart verkleint: toon meteen de kaart
-    afterSolve(text, drawn, label !== '__task' && Game.asksQuestion(target));
+    const toMap = label !== '__task' && Game.asksQuestion(target);
+    // Online gaat de kaart bij beide teams uit de flop; het antwoord zelf blijft bij jullie team
+    if (Online.session) { solveOnline(card, 'us', payload, text, toMap); return; }
+    afterSolve(text, Game.solve(card, 'us', payload), toMap);
+}
+
+/** Vul de positie van deze gsm in, ook als de live locatie uit staat */
+async function sheetGps() {
+    const sh = ui.sheet;
+    if (!sh || sh.gpsBusy) return;
+    sh.gpsBusy = true; sh.error = null;
+    renderOverlay();
+    try {
+        const here = await getCurrentLocation();
+        if (ui.sheet === sh) { sh.position = fmtCoord(here); showSheetContext(); }
+    } catch {
+        sh.error = 'GPS lukt niet. Vul je positie zelf in.';
+    }
+    sh.gpsBusy = false;
+    if (ui.sheet !== sh) return;
+    renderOverlay();
+    if (!sh.error) fitAboveSheet();
 }
 
 /** Kan de geopende kaart groot op de kaart getoond worden? */
@@ -1001,27 +1063,14 @@ function canShowBigMap() {
 
 /** Wat er nu op de kaart getekend staat: bij de tegenstander-kant uit wat jij invulde */
 function bigMapExtra() {
-    if (ui.sheet.mode !== 'them') return sheetExtra();
-    return {
-        position: $('#opp-pos') ? parseCoords($('#opp-pos').value) : null,
-        wijk: $('#hide-wijk') ? $('#hide-wijk').value : '',
-        three: [...document.querySelectorAll('.hide-elim')].map(x => x.value).filter(Boolean)
-    };
+    return ui.sheet.mode === 'them' ? hideExtra() : sheetExtra();
 }
 
 /** Sluit het kaartvenster en toon de context van de kaart op de Kaart-tab */
 function openBigMap() {
     const target = sheetTarget();
     ui.plan = null;
-    ui.returnSheet = {
-        ...ui.sheet,
-        three: ui.sheet.three ? [...ui.sheet.three] : ui.sheet.three,
-        hideInputs: {
-            opp: $('#opp-pos') ? $('#opp-pos').value : '',
-            wijk: $('#hide-wijk') ? $('#hide-wijk').value : '',
-            elim: [...document.querySelectorAll('.hide-elim')].map(x => x.value)
-        }
-    };
+    ui.returnSheet = { ...ui.sheet, three: [...ui.sheet.three], hideThree: [...ui.sheet.hideThree], busy: false, gpsBusy: false };
     ui.mapCtx = { cardId: target.id, extra: bigMapExtra(), title: target.question };
     ui.sheet = null; ui.tab = 'map';
     render();
@@ -1035,17 +1084,11 @@ function returnToCard() {
     ui.returnSheet = null;
     ui.plan = null;
     if (!back || !Game.card(back.cardId)) return false;
-    const { hideInputs, ...sheet } = back;
-    ui.sheet = sheet;
-    if (Online.session) syncOnlineSheet();   // de vraag kan intussen beantwoord of ingetrokken zijn
+    ui.sheet = back;
+    syncSheetMode();   // online kan de kaart intussen opgelost of teruggezet zijn
     ui.tab = 'cards';
     render();
-    if (hideInputs.opp && $('#opp-pos')) $('#opp-pos').value = hideInputs.opp;
-    if (hideInputs.wijk && $('#hide-wijk')) $('#hide-wijk').value = hideInputs.wijk;
-    document.querySelectorAll('.hide-elim').forEach((x, i) => { if (hideInputs.elim[i]) x.value = hideInputs.elim[i]; });
-    updateHideOutputs();
-    if (sheet.mode === 'them') showCardContext(sheetTarget(), bigMapExtra());
-    else showSheetContext();
+    showSheetContext();
     fitAboveSheet();
     return true;
 }
@@ -1134,18 +1177,21 @@ document.addEventListener('click', (event) => {
     // Kaarten
     if (t.dataset.card) { openCard(t.dataset.card); render(); fitAboveSheet(); return; }
     if (t.dataset.nav) { openCard(t.dataset.nav); render(); $('.sheet').scrollTop = 0; fitAboveSheet(); return; }
-    if (t.dataset.mode !== undefined) { ui.sheet.mode = t.dataset.mode || null; ui.sheet.copyId = null; ui.sheet.error = null; showSheetContext(); renderOverlay(); fitAboveSheet(); return; }
-    if (t.dataset.copyPick) { ui.sheet.copyId = t.dataset.copyPick; showSheetContext(); renderOverlay(); fitAboveSheet(); return; }
-    if (t.id === 'copy-reselect') { ui.sheet.copyId = null; showSheetContext(); renderOverlay(); fitAboveSheet(); return; }
+    if (t.dataset.mode !== undefined) { ui.sheet.mode = t.dataset.mode || null; ui.sheet.copyId = null; ui.sheet.error = null; clearHideInputs(); showSheetContext(); renderOverlay(); fitAboveSheet(); return; }
+    if (t.dataset.copyPick) { ui.sheet.copyId = t.dataset.copyPick; clearHideInputs(); showSheetContext(); renderOverlay(); fitAboveSheet(); return; }
+    if (t.id === 'copy-reselect') { ui.sheet.copyId = null; clearHideInputs(); showSheetContext(); renderOverlay(); fitAboveSheet(); return; }
     if (t.dataset.answer !== undefined) { answerFromSheet(t.dataset.answer); return; }
+    if (t.id === 'seek-gps') { sheetGps(); return; }
     if (t.dataset.reopen) {
-        if (Game.unsolve(t.dataset.reopen)) afterSolve('Kaart terug in de flop', null);
+        if (Online.session) reopenOnline(t.dataset.reopen);
+        else if (Game.unsolve(t.dataset.reopen)) afterSolve('Kaart terug in de flop', null);
         return;
     }
     if (t.matches('[data-them-done]')) {
         const sh = ui.sheet, card = Game.card(sh.cardId);
-        const drawn = Game.solve(card, 'them', card.answerType === 'copyQuestion' ? { copy: { cardId: sh.copyId } } : {});
-        afterSolve('Kaart uit de flop', drawn);
+        const answer = card.answerType === 'copyQuestion' ? { copy: { cardId: sh.copyId } } : {};
+        if (Online.session) solveOnline(card, 'them', answer, 'Kaart uit de flop', false);
+        else afterSolve('Kaart uit de flop', Game.solve(card, 'them', answer));
         return;
     }
     if (t.id === 'ctx-big') { openBigMap(); return; }
@@ -1248,13 +1294,13 @@ document.addEventListener('click', (event) => {
 document.addEventListener('input', (event) => {
     const t = event.target;
     if (t.id === 'opp-pos' || t.id === 'hide-wijk' || t.classList.contains('hide-elim')) {
+        const sh = ui.sheet;
+        if (t.id === 'opp-pos') sh.oppPos = t.value;
+        else if (t.id === 'hide-wijk') sh.hideWijk = t.value;
+        else sh.hideThree = [...document.querySelectorAll('.hide-elim')].map(x => x.value);
         updateHideOutputs();
         // Toon ook op de kaart wat de tegenstander noemt
-        const extra = {
-            position: $('#opp-pos') ? parseCoords($('#opp-pos').value) : null,
-            wijk: $('#hide-wijk') ? $('#hide-wijk').value : '',
-            three: [...document.querySelectorAll('.hide-elim')].map(x => x.value).filter(Boolean)
-        };
+        const extra = hideExtra();
         showCardContext(sheetTarget(), extra);
         if (t.id !== 'opp-pos' || extra.position) fitAboveSheet();
         return;

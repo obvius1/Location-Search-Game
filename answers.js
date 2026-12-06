@@ -1,6 +1,6 @@
 // Antwoorden over een fiets: pure functies zonder opslag of scherm, alles komt binnen als argument.
-// Gedeeld door de app (game.js, spelen zonder server) en de spelserver (server/), zodat het
-// antwoord altijd op dezelfde manier berekend wordt als de zone die de app ervoor tekent.
+// Gedeeld door de app (game.js) en de spelserver (server/): de app toont ermee wat je antwoordt over
+// je eigen fiets, de server kijkt ermee na of een ingevuld antwoord bij de vraag past.
 
 // Vragen waarbij de zoekers hun eigen positie meegeven
 const POSITION_TYPES = ['distanceFromBike', 'positionNS', 'positionEW', 'sameNeighborhood', 'theftCompare'];
@@ -196,7 +196,7 @@ const Answers = {
         return { valid: three.filter(w => w !== own), own, ownInList: three.includes(own) };
     },
 
-    /* ===== Voor de server: een vraag nakijken en beantwoorden ===== */
+    /* ===== Voor de server en de tests: een antwoord nakijken en berekenen ===== */
 
     /**
      * Vingerafdruk van een deck. Verschilt die tussen app en server, dan heeft een van beide andere
@@ -213,7 +213,7 @@ const Answers = {
     },
 
     /**
-     * Klopt wat de zoekers meesturen bij hun vraag? Geeft een foutmelding of null.
+     * Klopt wat bij de vraag hoort (positie, wijk of 3 wijken van de zoekers)? Geeft een foutmelding of null.
      * @param payload - { position, wijk, three }
      */
     validatePayload(card, payload) {
@@ -236,6 +236,7 @@ const Answers = {
 
     /**
      * Moet het team van de fiets zelf iets kiezen? Geeft de geldige keuzes, of null als het antwoord vastligt.
+     * (choices en resolve gebruiken enkel de tests nog: zij spelen het team dat antwoordt in de chat.)
      */
     choices(card, bike, payload) {
         if (card.answerType === 'FurthestDistance') return this.hide(card, bike, null).valid.map(v => v[0]);

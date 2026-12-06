@@ -46,18 +46,20 @@ Komt de app van een adres met een spelserver (`GET ./api/ping` antwoordt), dan i
 2. Team B: tikt de code in of opent de link (#spel=CODE) -> krijgt zijn eigen teamsleutel (kan maar één keer)
 3. Teamgenoten openen de teamlink (#team=CODE.SLEUTEL) -> zelfde team, zelfde stand
 4. Elk team verstopt zijn fiets (wizard stap 2 en 3) -> de fiets gaat naar de server
-5. Wie een taak deed: "Wij deden de taak" (met positie, wijk of 3 wijken als de vraag dat vraagt) = claim
-6. Het andere team ziet de vraag bovenaan de Flop met zijn eigen antwoord, kijkt het bewijs na:
-   "Ja · antwoord" (approve) of "Nee · weiger" (reject). De vrager kan intrekken (withdraw) zolang er niet geantwoord is
-7. Bij approve rekent de SERVER het antwoord uit met de fiets van het antwoordende team; de kaart is opgelost,
-   de vrager krijgt het antwoord en zijn app tekent de zone
+5. Een kaart oplossen gaat zoals zonder server: "Wie deed de taak eerst?" -> Wij (het antwoord uit de chat
+   invullen) of De tegenstander (de app toont jouw antwoord; "Geantwoord, kaart uit de flop").
+   Vragen, antwoorden, coördinaten en bewijs gaan via de chat (WhatsApp/Messenger), niet via de server
+6. Het enige wat de server doet: de kaart is bij BEIDE teams opgelost (`solve`), verlaat bij beide de flop en
+   bij beide komt dezelfde volgende kaart. "Terug in de flop" (`reopen`) geldt ook voor beide teams
+7. Haalt de tegenstander een kaart uit de flop waarop jullie eerst waren, dan staat ze bij jullie bovenaan de
+   Flop onder "Antwoord invullen" tot iemand van jullie team het antwoord uit de chat invult (dan pas de zone)
 8. Fiets gevonden: "Fiets gevonden" bovenaan de Flop (found, met de positie van de gsm als die er is). Het andere
    team ziet hoe ver die gsm van zijn fiets staat en kiest "Ja · gevonden" (confirm) of "Nee · ontken" (deny);
    de melder kan intrekken (unfound)
 9. Na confirm is het spel gedaan: eindstand (speeltijd, kaarten per team, zoekgebied over, wijk van elke fiets),
-   beide fietsen op de kaart, geen vragen meer
+   beide fietsen op de kaart, kaarten enkel nog om te lezen
 ```
-Er is online geen "Wie deed de taak eerst?", geen undo en geen "Terug in de flop": een fout antwoord kan niet, enkel een onterechte goedkeuring. Bewijs (foto, filmpje) gaat nog via de chat.
+Uitdrukkelijke keuze van de eigenaar (2026-12-06): het sociale deel (vragen stellen, antwoorden en bewijs doorsturen) blijft in de chat. De server rekent dus GEEN antwoorden uit en stuurt geen vragen door; hij houdt enkel de flop gelijk. Een eerdere versie deed dat wel (claim/approve) en is daarom teruggedraaid. Online is er geen undo-knop in de melding; een fout herstel je door de opgeloste kaart te openen (antwoord aanpassen of "Terug in de flop").
 
 De klok loopt vanaf het moment dat beide fietsen verstopt zijn (`startedAt`); elke opgeloste kaart krijgt een tijdstip (`at`), getoond als speeltijd in de lijst Opgelost. Bovenaan de Flop staat de stand: speeltijd, % nog mogelijk, kaarten wij – zij.
 
@@ -104,7 +106,7 @@ gent-location-game/
 ├── game.js             # Spelregels: flop, oplossen, zones, kopiëren, antwoorden over je fiets, undo, applyView (online)
 ├── online.js           # Verbinding met de spelserver: sessie, stand ophalen (polling), acties
 ├── ui.js               # Schermen: wizard, tabs Kaart/Flop/Meer, onderbladen, toast
-├── ui-online.js        # Schermen voor een spel met de server: startscherm, delen, vragen/antwoorden, onServerView
+├── ui-online.js        # Schermen voor een spel met de server: startscherm, delen, onServerView, fiets gevonden, eindstand
 ├── service-worker.js   # Offline cache: app network-first (na 3 s de bewaarde kopie), kaarttegels en lettertypes cache-first in een eigen cache
 ├── manifest.json
 └── data/
@@ -116,7 +118,7 @@ server/                 # Niet als statisch bestand geserveerd (.assetsignore)
 ├── worker.js           # Cloudflare Worker: /api/* + Durable Object GameRoom (één per spel)
 ├── build.mjs           # Maakt engine.generated.js: geoUtils + cards + answers + data als één module
 ├── test-engine.mjs     # npm test: deck en antwoorden, zonder server
-└── test-api.mjs        # npm run test:api: volledig spel met twee teams tegen de lokale server + lektest
+└── test-api.mjs        # npm run test:api: volledig spel met twee teams tegen de lokale server (zelfde flop + lektest)
 wrangler.jsonc, package.json, .assetsignore   # Cloudflare: Worker + statische bestanden uit de repo-root
 ```
 
@@ -134,6 +136,7 @@ Laadvolgorde in index.html: leaflet, polygon-clipping, version, storage, geoUtil
 - `solve(card, by, answer)`: `by` = `'us'` of `'them'`. Eerste keer: kaart naar `discarded`, nieuwe kaart op dezelfde plek, geeft de nieuwe kaart terug. Opnieuw oplossen = antwoord wijzigen (zone wordt vervangen, geen nieuwe kaart).
 - `unsolve(cardId)`: zet een opgeloste kaart terug in de flop (antwoord en zone weg). Neemt de plek in van de laatst getrokken kaart van die fase, die terug naar het deck gaat. Kan niet zolang een museumkaart die vraag kopieerde (`copiedBy`).
 - `undo()`: zet een volledige momentopname terug (gameData + kaartstand) van vóór de laatste `solve`.
+- Online: `applyView(view)` bouwt opgeloste kaarten, flop en zones opnieuw op uit de stand van de server (zelfde afspeelregels als `flop()` in server/worker.js). `needsAnswer(s)`: kaart al uit de flop met jullie als eerste, maar het antwoord is nog niet ingevuld (geen zone).
 - `hideAnswer(card)`: wat je antwoordt over je eigen fiets (`kind`: big, valid, distance, wijk, elim, text)
 - `showBike()` / `setShowBike(v)`: eigen fiets tonen, standaard verborgen, onthouden in localStorage (`showBike`)
 
@@ -148,7 +151,9 @@ Laadvolgorde in index.html: leaflet, polygon-clipping, version, storage, geoUtil
 ### ui.js
 - Staat in `ui`: `screen` (wizard/game), `tab` (map/cards/more), `sheet`, `toast`, `mapCtx`, `pin`, `wizard`
 - `render()` = kopbalk + tabs + paneel + kaart-overlay + onderblad/toast
-- Onderblad per kaart (`cardSheet`): eerst "Wie deed de taak eerst?", dan `seekControls` (Wij) of `hideBlock` (Tegenstander)
+- Onderblad per kaart (`cardSheet`): eerst "Wie deed de taak eerst?", dan `seekControls` (Wij) of `hideBlock` (Tegenstander). Zelfde venster met en zonder server; online gaan drie tikken naar de server in plaats van naar `Game` (`answerFromSheet` -> `solveOnline`, "Geantwoord" -> `solveOnline`, "Terug in de flop" -> `reopenOnline`)
+- Alles wat je in het kaartvenster invult staat in `ui.sheet` (ook de coördinaten/wijken van de tegenstander: `oppPos`, `hideWijk`, `hideThree`), want online wordt het venster opnieuw getekend als de stand verandert. `syncSheetMode()` zet een open venster gelijk met de stand (kaart intussen opgelost of teruggezet)
+- "Gebruik mijn GPS" onder het positieveld (`sheetGps`): vult de positie in, ook als de live locatie uit staat
 - "Groot op de kaart" houdt de context vast op de Kaart-tab (chip met ×)
 - Coördinaten-onderblad: eigen positie kopiëren, geplakte coördinaten nakijken (in het veld, afstand tot fiets en jou, uitgesloten zone, pin op de kaart)
 - Toast bovenaan onder de kopbalk, 4,5 s, tik om te sluiten, "Ongedaan maken", balkje dat aftelt
@@ -161,36 +166,38 @@ Laadvolgorde in index.html: leaflet, polygon-clipping, version, storage, geoUtil
 ## Spelserver
 
 ### Waarom zo
-Eisen van de eigenaar: enorm betrouwbaar, gratis, en het ene team mag niet in het spel van het andere kunnen kijken. Daarom: één Durable Object per spel (alles van een spel wordt één voor één verwerkt, dus twee teams die tegelijk dezelfde kaart vragen geeft één duidelijke uitkomst), gewone HTTP-verzoeken met polling (geen WebSockets: eenvoudiger en bestand tegen slecht bereik), en de server rekent de antwoorden zelf uit zodat een fietslocatie nooit naar het andere team hoeft.
+Eisen van de eigenaar: enorm betrouwbaar, gratis, en het ene team mag niet in het spel van het andere kunnen kijken. En: het sociale deel blijft in de chat; de server zorgt er enkel voor dat een kaart die bij team A opgelost is, dat ook bij team B is, met dezelfde volgende kaart. Daarom: één Durable Object per spel (alles van een spel wordt één voor één verwerkt, dus twee teams die tegelijk dezelfde kaart oplossen geeft één duidelijke uitkomst), gewone HTTP-verzoeken met polling (geen WebSockets: eenvoudiger en bestand tegen slecht bereik), en zo weinig mogelijk op de server.
 
 ### server/worker.js
-- `GET /api/ping`; `POST /api/games {zoneLock}` -> `{code, key, team: 0}`; `/api/games/:code/` + `state` (GET, `?v=` = laatst geziene versie, antwoord `{v, seen}` als er niets veranderde), `join`, `bike`, `claim`, `withdraw`, `approve`, `reject`, `found`, `unfound`, `confirm`, `deny`, `progress` (POST). Toegang met `Authorization: Bearer <teamsleutel>` (20 tekens).
-- `GameRoom.handle(action, input)`: de stand staat als één object in de opslag van het Durable Object (`game`): `{ code, zoneLock, v, teams: [{key, bike, checklist, pct}, ...], cards: { [kaartnummer]: {status: 'claimed'|'solved', by, payload, answer, at} }, order, rejected, startedAt, found: [per team {at, position} of null], denied, ended: {winner, at} }`. De flop wordt nooit bewaard maar telkens nagespeeld uit `order` (zelfde `CardManager` als de app).
-- `view(game, team, deck)` bouwt ALLES wat naar een toestel gaat. Van het andere team zit daar enkel in: of het meedoet, of zijn fiets verstopt is, of het de app open heeft (`opponent.seen`, seconden geleden), welke kaarten het vroeg/oploste, de antwoorden die jullie zelf gaven en, bij hun melding "fiets gevonden", hoe ver hun gsm van JULLIE fiets staat (`found.them.distance`). Nooit: fiets, checklist, sleutel, positie of wijken van de vragers. Wie iets toevoegt aan `view`, breidt ook de lektest in test-api.mjs uit.
+- `GET /api/ping`; `POST /api/games {zoneLock}` -> `{code, key, team: 0}`; `/api/games/:code/` + `state` (GET, `?v=` = laatst geziene versie, antwoord `{v, seen}` als er niets veranderde), `join`, `bike`, `solve`, `reopen`, `found`, `unfound`, `confirm`, `deny`, `progress` (POST). Toegang met `Authorization: Bearer <teamsleutel>` (20 tekens).
+- `solve {card, by: 'us'|'them', answer?, copy?}`: de kaart moet in de flop liggen. `by` zegt wie eerst was, gezien vanuit het team dat tikt. Ligt de kaart er al uit met hetzelfde team als eerste, dan vult de aanroep enkel aan (zo vult het team dat eerst was later zijn antwoord in, of verbetert het); met het andere team als eerste: 409. `answer` (enkel bij `by: 'us'`) is het antwoord dat het team in de chat kreeg, in de vorm van `Game.solve` (`{answer, position, wijk, three}`, of `{copy: {card, ...}}` bij de museumkaart); de server kijkt enkel na dat het bij de vraag past (`Answers.validatePayload` + `Answers.options`), want de app tekent er zones mee. `copy` (bij `by: 'them'` op de museumkaart): welke vraag gekopieerd werd.
+- `reopen {card}`: beide teams mogen het; de kaart gaat terug in de flop en de antwoorden erbij worden gewist. Kan niet zolang een museumkaart die vraag kopieerde.
+- `GameRoom.handle(action, input)`: de stand staat als één object in de opslag van het Durable Object (`game`): `{ code, zoneLock, v, teams: [{key, bike, checklist, pct, answers: {[kaartnummer]: antwoord}}, ...], solved: {[kaartnummer]: {by, at, copy}}, order, startedAt, found: [per team {at, position} of null], denied, ended: {winner, at} }`. `solved` en `order` zijn gedeeld; `answers` is per team. De flop wordt nooit bewaard maar telkens nagespeeld uit `order` (`flop()`, zelfde `CardManager` als de app): een opgeloste kaart die op dat moment niet in de nagespeelde flop ligt (ze kwam erin door een kaart die later teruggezet werd) gaat rechtstreeks naar `discarded`.
+- `view(game, team)` bouwt ALLES wat naar een toestel gaat. Van het andere team zit daar enkel in: of het meedoet, of zijn fiets verstopt is, of het de app open heeft (`opponent.seen`, seconden geleden), welke kaarten opgelost zijn en door wie (`solved: [{i, by, at, copy?}]`) en, bij hun melding "fiets gevonden", hoe ver hun gsm van JULLIE fiets staat (`found.them.distance`). Het veld `answer` zit enkel bij kaarten waarop het eigen team eerst was. Nooit: fiets, checklist, sleutel, of de antwoorden, posities en wijken die het andere team invulde. Wie iets toevoegt aan `view`, breidt ook de lektest in test-api.mjs uit.
 - Enige uitzondering: na `ended` bevat `opponent` ook `bike` en `pct` (zoekgebied over). `pct` meldt elke app zelf (`progress`, na elke herberekening van de zones); tijdens het spel krijgt de tegenstander het niet. Na `ended` weigert de server alles behalve `state`, `progress` en `join` (409 "Het spel is gedaan.").
 - Aanwezigheid (`seen`) staat enkel in het geheugen van het Durable Object, niet in de opslag: na een slaap is ze onbekend (null).
-- Kaarten zijn nummers in het deck (`deck[i]`), in de app kaart-ID's (`${seed}_${index}`); `Game.applyView` zet om.
+- Kaarten zijn nummers in het deck (`deck[i]`), in de app kaart-ID's (`${seed}_${index}`); `Game.applyView` en `solveOnline` zetten om.
 - `sig`: vingerafdruk van het deck (`Answers.deckSignature`). Heeft een toestel andere kaarten (oude versie in de cache), dan neemt de app de stand niet over en toont ze "Werk de app bij".
 - Een spel wist zichzelf na 14 dagen (`alarm`). Foute sleutels: 30 pogingen per 10 minuten per spel.
 - De server gebruikt dezelfde code en data als de app via `server/engine.generated.js` (gemaakt door `server/build.mjs`, draait vanzelf bij `wrangler dev/deploy`, staat in .gitignore).
 
 ### answers.js (`Answers`)
-Pure functies zonder opslag of scherm: `hide(card, bike, checklist)`, `position`, `distance`, `wijk`, `elim` (wat je antwoordt over een fiets), en voor de server `validatePayload(card, payload)`, `choices(card, bike, payload)` (vragen waarbij het antwoordende team zelf kiest: FurthestDistance, eliminateNeighborhood) en `resolve(card, bike, checklist, payload, choice)` -> `{ answer }` in de vorm die `Game.applyZone` verwacht. `Game.hideAnswer` enz. roepen dit aan.
+Pure functies zonder opslag of scherm: `hide(card, bike, checklist)`, `position`, `distance`, `wijk`, `elim` (wat je antwoordt over een fiets), `options(card)`, en `validatePayload(card, payload)` (klopt de positie, wijk of 3 wijken bij de vraag?). `Game.hideAnswer` enz. roepen dit aan; de server gebruikt `validatePayload`, `options` en `deckSignature`. `choices` en `resolve` (het antwoord berekenen uit een fiets) gebruiken enkel de tests nog (test-engine.mjs en test-api.mjs), om het team na te bootsen dat in de chat antwoordt.
 
 ### online.js (`Online`)
-- `session` `{code, key, team, seenRejected, seenDenied, sentPct}` en laatste `view` in localStorage (`onlineSession`). `available` = er is een server (ping, of ooit gezien op dit adres).
-- `create`, `join(code, key)`, `act(action, body)`, `sync()`, `leave()`, `reportProgress(pct)`; `onView(view, vorige)` bij elke nieuwe stand, `onStatus()` als `offline`/`gone`/`oppActive` verandert.
+- `session` `{code, key, team, seenDenied, sentPct}` en laatste `view` in localStorage (`onlineSession`). `available` = er is een server (ping, of ooit gezien op dit adres).
+- `create`, `join(code, key)`, `act(action, body, own)`, `sync()`, `leave()`, `reportProgress(pct)`; `onView(view, vorige, own)` bij elke nieuwe stand (`own` = wat `act` meekreeg: deze stand volgt op een tik op dit toestel), `onStatus()` als `offline`/`gone`/`oppActive` verandert.
 - `now()` = tijd volgens de server (`clock` = verschil met de klok van het toestel), voor de speeltijd. `oppActive`: de tegenstander haalde minder dan 30 s geleden de stand op (true), niet (false) of onbekend (null).
-- Polling: 3 s als er een vraag of een melding "fiets gevonden" loopt of het spel nog niet gestart is, anders 6 s; na het einde 20 s; na 10 minuten zonder wijziging of tik 20 s, na een uur 2 minuten; niet als de pagina verborgen is; meteen bij focus/terug online. Elke poll houdt het Durable Object ~10 s wakker en die rekentijd is op het gratis abonnement beperkt (13.000 GB-s per dag; een spel van 3 uur kost ongeveer 1.400), vandaar het vertragen.
+- Polling: 3 s als het spel nog niet gestart is of er een melding "fiets gevonden" loopt, anders 6 s (zo lang duurt het hoogstens voor een opgeloste kaart ook bij het andere team weg is); na het einde 20 s; na 10 minuten zonder wijziging of tik 20 s, na een uur 2 minuten; niet als de pagina verborgen is; meteen bij focus/terug online. Elke poll houdt het Durable Object ~10 s wakker en die rekentijd is op het gratis abonnement beperkt (13.000 GB-s per dag; een spel van 3 uur kost ongeveer 1.400), vandaar het vertragen.
 - Links: `#spel=CODE` (andere team) en `#team=CODE.SLEUTEL` (eigen team; wie die heeft, ziet de fiets). De sleutel wordt meteen uit de adresbalk gehaald.
 
 ### ui-online.js
-- `onServerView(view, vorige)`: `Game.applyView(view)` bouwt gameData, flop en zones opnieuw op uit de stand en schrijft ze in de gewone lokale opslag (de kaart en de zones werken dus ook zonder bereik). Daarna meldingen voor wat nieuw is en het open kaartvenster bijwerken. Typt iemand in het onderblad, dan wordt enkel de melding getekend (`renderToastOnly`).
-- Meldingen waar jullie iets mee moeten (vraag van de tegenstander, weigering, "fiets niet gevonden") blijven staan tot je ze wegtikt (`showToast(tekst, false, { sticky, action })`); een tik opent de kaart (`runToastAction`). Is de vraag intussen weg, dan verdwijnt de melding (`toastActionValid`). Daarbij: trillen (`vibrate`), en het aantal wachtende vragen in de titel van het tabblad en op het app-icoon (`updateBadge`).
-- Fiets gevonden: `foundSheet()` (onderblad `type: 'found'`) heeft drie toestanden volgens `foundSide()`: zij melden (bevestig of ontken; opent vanzelf als er geen ander venster open staat), wij meldden (wacht, intrekken) of nog niets (melden). Einde: `showEnd()` opent `endSheet()` (`type: 'end'`) en zet beide fietsen op de kaart (`showBikeOnMap` -> `setOpponentBikeMarker`, `fitToBikes`). `gameEnded()` schakelt vragen stellen, de fietsknop en "Verder zonder server" uit.
+- `onServerView(view, vorige, own)`: `Game.applyView(view)` bouwt gameData, flop en zones opnieuw op uit de stand en schrijft ze in de gewone lokale opslag (de kaart en de zones werken dus ook zonder bereik). Daarna meldingen voor wat veranderde tegenover de stand op dit toestel: "De tegenstander was eerst: …", "Vul het antwoord in: …", "vraag → antwoord" (een teamgenoot vulde in), "Terug in de flop: …", "nieuw: …". De kaart van een tik op dit toestel (`own`) krijgt de melding van die tik en haar venster gaat dicht; een ander open kaartvenster volgt de stand (`syncSheetMode`). Typt iemand in het onderblad, dan wordt enkel de melding getekend (`renderToastOnly`).
+- `solveOnline(card, by, answer, text, toMap)` / `reopenOnline(cardId)` -> `cardAction(action, body, own)`: stuurt de tik naar de server; een weigering (bv. beide teams tikten "Wij") komt als melding in het venster.
+- `pendingAnswers()`: kaarten die de tegenstander al uit de flop haalde met jullie als eerste. Ze staan bovenaan de Flop ("Antwoord invullen"), tellen mee in `waitingCount()` (cijfer op de Flop-tab, in de titel van het tabblad en op het app-icoon: `updateBadge`) en geven een melding die blijft staan tot je ze opent (`showToast(tekst, false, { sticky, action })`, `runToastAction`, `toastActionValid`). Ook "fiets gevonden" van de tegenstander en "fiets niet gevonden" blijven staan. Daarbij: trillen (`vibrate`).
+- `onlineWait()`: waarom er nu geen kaart opgelost kan worden (tegenstander doet nog niet mee of verstopt nog, spel gedaan, spel weg van de server). Het kaartvenster toont dan enkel de kaart en die reden.
+- Fiets gevonden: `foundSheet()` (onderblad `type: 'found'`) heeft drie toestanden volgens `foundSide()`: zij melden (bevestig of ontken; opent vanzelf als er geen ander venster open staat), wij meldden (wacht, intrekken) of nog niets (melden). Einde: `showEnd()` opent `endSheet()` (`type: 'end'`) en zet beide fietsen op de kaart (`showBikeOnMap` -> `setOpponentBikeMarker`, `fitToBikes`). `gameEnded()` schakelt kaarten oplossen, de fietsknop en "Verder zonder server" uit.
 - `scoreBlock()` bovenaan de Flop: speeltijd (`#clock`, tikt elke 5 s), % nog mogelijk (`#pct-left`, bijgewerkt door `UI.zonesUpdated`), kaarten wij – zij, en de knop/rij voor "Fiets gevonden" of de eindstand.
-- GPS-knop naast het positieveld (`sheetGps`): vult de positie in, ook als de live locatie uit staat.
-- Kaartvenster (`onlineCardSheet`) volgens `onlineCardState`: `open` (invoer + "Wij deden de taak"), `ours` (wacht + intrekken), `theirs` (jouw antwoord of keuzes + Ja/Nee), `solved` (enkel bekijken).
 - Wizard stap 1: `onlineStartScreen` (spel maken / meedoen / "Spelen zonder internet") en `onlineShareScreen` (code en teamlink delen).
 - Meer: teamlink delen, verbindingsstatus, "Verder zonder server" (`Online.leave()`: het spel loopt lokaal verder, als noodrem).
 - Eigen rondleiding (`TOUR_ONLINE`); `tourSteps()` kiest.
@@ -245,7 +252,8 @@ Zones hangen aan de vaste kaart-ID (`${seed}_${index}`), nooit aan de plek in de
 8. Laad databestanden zonder tijdstempel in de URL (`fetch(url, { cache: 'no-cache' })`): met `?t=...` vindt de service worker offline geen kopie.
 9. Markers zijn ingebouwde SVG's (`MARKER_ICON` in map.js), geen afbeeldingen van een andere site.
 10. De service worker laat `/api/` altijd door naar het netwerk (nooit cachen).
-11. Wat de server berekent en wat de app tekent moet hetzelfde blijven: wijzig antwoordlogica enkel in answers.js (gedeeld), niet apart in server/worker.js of game.js.
+11. De flop op de server (`flop()` in server/worker.js) en in de app (`Game.applyView`) moeten dezelfde afspeelregels volgen, anders zien de teams andere kaarten. Antwoordlogica staat enkel in answers.js (gedeeld), niet apart in server/worker.js of game.js.
+13. De server rekent geen antwoorden uit en stuurt geen vragen door: dat blijft in de chat (keuze van de eigenaar). Bouw dat niet opnieuw in zonder het te vragen.
 12. Spelen zonder server moet blijven werken (GitHub Pages): online code staat achter `Online.session` / `Online.available`.
 
 ## Later (besproken, nog niet gebouwd)

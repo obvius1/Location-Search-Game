@@ -1,16 +1,21 @@
 // Spelserver voor Jet Lag Gent (Cloudflare Worker).
 //
-// Eén Durable Object per spel (GameRoom): alles van dat spel wordt één voor één verwerkt, dus twee
-// teams die tegelijk dezelfde kaart vragen geeft altijd één duidelijke uitkomst.
+// Wat de server doet: de flop van beide teams gelijk houden. Zegt een team dat een kaart opgelost
+// is, dan is ze dat bij beide teams en komt bij beide dezelfde volgende kaart. Vragen, antwoorden
+// en bewijs gaan zoals altijd via de chat tussen de teams; de server rekent geen antwoorden uit.
 //
-// Wat een team NOOIT te zien krijgt: de fiets, de checklist, de positie en de wijken van het andere
-// team. De server berekent de antwoorden zelf en stuurt alleen het antwoord door. Alles wat naar
-// een toestel gaat, wordt in view() opgebouwd: wat daar niet in staat, verlaat de server niet.
+// Eén Durable Object per spel (GameRoom): alles van dat spel wordt één voor één verwerkt, dus twee
+// teams die tegelijk dezelfde kaart oplossen geeft altijd één duidelijke uitkomst.
+//
+// Wat een team NOOIT te zien krijgt: de fiets, de checklist, de sleutel en de ingevulde antwoorden
+// (met posities en wijken) van het andere team. Die bewaart de server enkel zodat teamgenoten
+// dezelfde stand hebben. Alles wat naar een toestel gaat, wordt in view() opgebouwd: wat daar niet
+// in staat, verlaat de server niet.
 // Enige uitzondering: is het spel gedaan (een team vond de fiets en het andere team bevestigde dat),
 // dan krijgen beide teams elkaars fiets te zien.
 
 import { DurableObject } from 'cloudflare:workers';
-import { Answers, CardManager, calculateDistance, isWithinGameZone } from './engine.generated.js';
+import { Answers, CardManager, calculateDistance, getNeighborhoodAtLocation, isWithinGameZone } from './engine.generated.js';
 
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';   // zonder 0/O en 1/I: makkelijk over te typen
 const CODE_PATTERN = /^[A-Z0-9]{6}(-Z)?$/;
@@ -72,7 +77,7 @@ async function api(request, env, url) {
     const code = String(parts[2] || '').toUpperCase();
     const action = parts[3];
     const actions = {
-        state: 'GET', join: 'POST', bike: 'POST', claim: 'POST', withdraw: 'POST', approve: 'POST', reject: 'POST',
+        state: 'GET', join: 'POST', bike: 'POST', solve: 'POST', reopen: 'POST',
         found: 'POST', unfound: 'POST', confirm: 'POST', deny: 'POST', progress: 'POST'
     };
     if (!CODE_PATTERN.test(code)) return json(404, { error: 'Dit spel bestaat niet.' });
@@ -85,7 +90,23 @@ async function api(request, env, url) {
 const ok = (body) => ({ status: 200, body });
 const fail = (status, error) => ({ status, body: { error } });
 
-const newTeam = () => ({ key: randomText(KEY_LENGTH), bike: null, checklist: null, pct: null });
+const newTeam = () => ({
+    key: randomText(KEY_LENGTH), bike: null, checklist: null, pct: null,
+    answers: {}     // kaartnummer -> het antwoord dat dit team invulde (enkel voor dit team)
+});
+
+const short = (value) => String(value).slice(0, 80);
+
+/** Een antwoord zoals de app het bewaart ({ answer, position, wijk, three }), ontdaan van al de rest */
+function cleanAnswer(input) {
+    const a = input && typeof input === 'object' ? input : {};
+    const out = {};
+    if (typeof a.answer === 'string' && a.answer) out.answer = short(a.answer);
+    if (a.position && Number.isFinite(a.position.lat) && Number.isFinite(a.position.lng)) out.position = { lat: a.position.lat, lng: a.position.lng };
+    if (typeof a.wijk === 'string' && a.wijk) out.wijk = short(a.wijk);
+    if (Array.isArray(a.three) && a.three.length === 3 && a.three.every(w => typeof w === 'string')) out.three = a.three.map(short);
+    return out;
+}
 
 export class GameRoom extends DurableObject {
     failedKeys = [];   // tijdstippen van foute sleutels, tegen gokken
@@ -99,9 +120,8 @@ export class GameRoom extends DurableObject {
             game = {
                 code, zoneLock: code.endsWith('-Z'), createdAt: Date.now(), v: 1,
                 teams: [newTeam(), null],
-                cards: {},      // kaartnummer in het deck -> { status: 'claimed' | 'solved', by, payload, answer, at }
+                solved: {},     // kaartnummer in het deck -> { by, at, copy }: gedeeld door beide teams
                 order: [],      // opgeloste kaarten in volgorde: daaruit volgt de flop
-                rejected: [],   // geweigerde vragen: { i, by, v }
                 startedAt: null,        // beide fietsen verstopt: de klok loopt
                 found: [null, null],    // per team: "wij vonden jullie fiets" ({ at, position }), wacht op bevestiging
                 denied: [],             // ontkende vondsten: { by, v }
@@ -112,8 +132,8 @@ export class GameRoom extends DurableObject {
             return ok({ code, key: game.teams[0].key, team: 0 });
         }
         if (!game) return fail(404, 'Dit spel bestaat niet.');
-        // Spel van voor "fiets gevonden" bestond: de ontbrekende velden aanvullen
-        if (!game.found) Object.assign(game, { startedAt: game.startedAt || null, found: [null, null], denied: [], ended: null });
+        // Een spel van een oudere versie van de server (enkel bij het testen) kan niet verder
+        if (!game.solved || !game.found) return fail(404, 'Dit spel bestaat niet.');
 
         const now = Date.now();
         this.failedKeys = this.failedKeys.filter(t => now - t < 10 * 60 * 1000);
@@ -137,7 +157,7 @@ export class GameRoom extends DurableObject {
         const deck = new CardManager(game.code).deck;
         const other = 1 - team;
         const index = body.card;
-        const entry = Number.isInteger(index) ? game.cards[index] : undefined;
+        const entry = Number.isInteger(index) ? game.solved[index] : undefined;
         this.seen[team] = now;
 
         // Na het einde verandert er niets meer aan het spel zelf
@@ -146,7 +166,7 @@ export class GameRoom extends DurableObject {
         switch (action) {
             case 'state':
                 // Niets veranderd: enkel het versienummer, en of de tegenstander de app open heeft
-                return ok(v === game.v ? { v, seen: this.seenAgo(other, now) } : this.view(game, team, deck));
+                return ok(v === game.v ? { v, seen: this.seenAgo(other, now) } : this.view(game, team));
 
             case 'progress': {
                 // Hoeveel van het speelveld dit team nog over heeft. Enkel voor de eindstand: tijdens
@@ -159,45 +179,8 @@ export class GameRoom extends DurableObject {
                 return ok({ v: game.v });
             }
 
-            case 'found': {
-                if (!game.startedAt) return fail(409, 'Het spel is nog niet gestart.');
-                // Nog eens tikken (het antwoord van de server ging verloren onderweg): gewoon de stand terug
-                if (game.found[team]) return ok(this.view(game, team, deck));
-                const pos = body.position;
-                const position = pos && Number.isFinite(pos.lat) && Number.isFinite(pos.lng) && Math.abs(pos.lat) <= 90 && Math.abs(pos.lng) <= 180
-                    ? { lat: pos.lat, lng: pos.lng } : null;
-                game.found[team] = { at: now, position };
-                await this.save(game);
-                return ok(this.view(game, team, deck));
-            }
-
-            case 'unfound': {
-                if (!game.found[team]) return fail(409, 'Deze melding loopt niet meer.');
-                game.found[team] = null;
-                await this.save(game);
-                return ok(this.view(game, team, deck));
-            }
-
-            case 'deny': {
-                if (!game.found[other]) return fail(409, 'Deze melding loopt niet meer.');
-                game.found[other] = null;
-                game.denied = [...game.denied.slice(-9), { by: other, v: game.v + 1 }];
-                await this.save(game);
-                return ok(this.view(game, team, deck));
-            }
-
-            case 'confirm': {
-                // Het team van de fiets bevestigt: het andere team wint en het spel is gedaan
-                if (!game.found[other]) return fail(409, 'Deze melding loopt niet meer.');
-                game.ended = { winner: other, at: now };
-                game.found = [null, null];
-                for (const [i, card] of Object.entries(game.cards)) if (card.status === 'claimed') delete game.cards[i];
-                await this.save(game);
-                return ok(this.view(game, team, deck));
-            }
-
             case 'bike': {
-                if (game.order.length || Object.keys(game.cards).length) return fail(409, 'Het spel is al bezig: de fiets kan niet meer verplaatst worden.');
+                if (game.order.length) return fail(409, 'Het spel is al bezig: de fiets kan niet meer verplaatst worden.');
                 const loc = body.location || {};
                 if (!Number.isFinite(loc.lat) || !Number.isFinite(loc.lng) || !isWithinGameZone(loc.lat, loc.lng).valid) return fail(400, 'De fiets moet binnen het speelveld staan.');
                 const notes = (body.checklist && body.checklist.notes) || {};
@@ -209,66 +192,119 @@ export class GameRoom extends DurableObject {
                 };
                 if (!game.startedAt && game.teams.every(t => t && t.bike)) game.startedAt = now;
                 await this.save(game);
-                return ok(this.view(game, team, deck));
+                return ok(this.view(game, team));
             }
 
-            case 'claim': {
-                if (!game.teams[other] || !game.teams[other].bike) return fail(409, 'De tegenstander heeft zijn fiets nog niet verstopt.');
-                if (!game.teams[team].bike) return fail(409, 'Verstop eerst je eigen fiets.');
+            case 'solve': {
+                // Een kaart is opgelost: ze verlaat de flop bij beide teams. `by` zegt wie de taak eerst deed.
+                // Het team dat eerst was, stuurt ook het antwoord mee dat het in de chat kreeg; dat kan ook
+                // later, of nog eens om het te verbeteren. Dat antwoord gaat nooit naar het andere team.
+                if (!game.startedAt) return fail(409, game.teams[team].bike ? 'De tegenstander heeft zijn fiets nog niet verstopt.' : 'Verstop eerst je eigen fiets.');
                 if (!Number.isInteger(index) || !deck[index]) return fail(400, 'Onbekende kaart.');
-                // Dezelfde vraag nog eens (het antwoord van de server ging verloren onderweg): gewoon de stand terug
-                if (entry && entry.status === 'claimed' && entry.by === team) return ok(this.view(game, team, deck));
-                if (entry) return fail(409, entry.status === 'solved' ? 'Deze kaart is al opgelost.' : 'Voor deze kaart loopt al een vraag.');
-                if (!this.flop(game, deck).includes(index)) return fail(409, 'Deze kaart ligt niet in de flop.');
-                const card = deck[index];
-                const input = body.payload || {};
-                const payload = {};
-                let target = card;
-                if (card.answerType === 'copyQuestion') {
-                    // Kopiëren kan enkel een vraag die de tegenstander jullie stelde, en elke vraag maar één keer
-                    const copy = input.copy;
-                    const source = Number.isInteger(copy) ? game.cards[copy] : undefined;
-                    const used = Object.values(game.cards).some(c => (c.payload && c.payload.copy === copy) || (c.answer && c.answer.copy && c.answer.copy.card === copy));
-                    if (!source || source.status !== 'solved' || source.by !== other || deck[copy].answerType === 'copyQuestion' || used) return fail(400, 'Die vraag kan niet gekopieerd worden.');
-                    payload.copy = copy;
-                    target = deck[copy];
+                if (body.by !== 'us' && body.by !== 'them') return fail(400, 'Ongeldige gegevens.');
+                const asker = body.by === 'us' ? team : other;
+                if (entry && entry.by !== asker) return fail(409, body.by === 'us' ? 'De tegenstander was hier eerst volgens de app. Zet de kaart terug in de flop als dat niet klopt.' : 'Deze kaart staat al op jullie naam. Zet ze terug in de flop als dat niet klopt.');
+                if (!entry && !this.flop(game, deck).includes(index)) return fail(409, 'Deze kaart ligt niet in de flop.');
+                const filled = this.fill(game, deck, team, index, asker, body);
+                if (filled.error) return fail(400, filled.error);
+                if (!entry) {
+                    game.solved[index] = { by: asker, at: now, ...filled.shared };
+                    game.order.push(index);
+                } else if (team === asker || entry.copy === undefined) {
+                    // De kaart lag er al uit: enkel aanvullen. Welke vraag gekopieerd werd, weet de vrager het best.
+                    Object.assign(entry, filled.shared);
                 }
-                const invalid = Answers.validatePayload(target, input);
-                if (invalid) return fail(400, invalid);
-                if (Answers.needsPosition(target)) payload.position = { lat: input.position.lat, lng: input.position.lng };
-                if (target.answerType === 'SameOrAdjacentNeighborhood') payload.wijk = input.wijk;
-                if (target.answerType === 'eliminateNeighborhood') payload.three = [...input.three];
-                game.cards[index] = { status: 'claimed', by: team, payload };
                 await this.save(game);
-                return ok(this.view(game, team, deck));
+                return ok(this.view(game, team));
             }
 
-            case 'withdraw':
-            case 'reject': {
-                // Intrekken doet het team dat vroeg, weigeren het andere team
-                if (!entry || entry.status !== 'claimed' || entry.by !== (action === 'withdraw' ? team : other)) return fail(409, 'Deze vraag loopt niet meer.');
-                delete game.cards[index];
-                if (action === 'reject') game.rejected = [...game.rejected.slice(-9), { i: index, by: entry.by, v: game.v + 1 }];
+            case 'reopen': {
+                // Verkeerd gekozen: de kaart gaat bij beide teams terug in de flop
+                if (!entry) return fail(409, 'Deze kaart ligt al in de flop.');
+                if (Object.values(game.solved).some(s => s.copy === index)) return fail(409, 'Deze vraag werd gekopieerd. Zet eerst die kaart terug in de flop.');
+                delete game.solved[index];
+                game.order = game.order.filter(i => i !== index);
+                game.teams.forEach(t => { if (t) delete t.answers[index]; });
                 await this.save(game);
-                return ok(this.view(game, team, deck));
+                return ok(this.view(game, team));
             }
 
-            case 'approve': {
-                // Het team van de fiets bevestigt dat de taak gedaan is; pas dan rekent de server het antwoord uit
-                if (!entry || entry.status !== 'claimed' || entry.by !== other) return fail(409, 'Deze vraag loopt niet meer.');
-                const target = entry.payload.copy !== undefined ? deck[entry.payload.copy] : deck[index];
-                const result = Answers.resolve(target, game.teams[team].bike, game.teams[team].checklist, entry.payload, body.choice);
-                if (result.error) return fail(400, result.error);
-                game.cards[index] = {
-                    status: 'solved', by: other, at: now,
-                    answer: entry.payload.copy !== undefined ? { copy: { card: entry.payload.copy, ...result.answer } } : result.answer
-                };
-                game.order.push(index);
+            case 'found': {
+                if (!game.startedAt) return fail(409, 'Het spel is nog niet gestart.');
+                // Nog eens tikken (het antwoord van de server ging verloren onderweg): gewoon de stand terug
+                if (game.found[team]) return ok(this.view(game, team));
+                const pos = body.position;
+                const position = pos && Number.isFinite(pos.lat) && Number.isFinite(pos.lng) && Math.abs(pos.lat) <= 90 && Math.abs(pos.lng) <= 180
+                    ? { lat: pos.lat, lng: pos.lng } : null;
+                game.found[team] = { at: now, position };
                 await this.save(game);
-                return ok(this.view(game, team, deck));
+                return ok(this.view(game, team));
+            }
+
+            case 'unfound': {
+                if (!game.found[team]) return fail(409, 'Deze melding loopt niet meer.');
+                game.found[team] = null;
+                await this.save(game);
+                return ok(this.view(game, team));
+            }
+
+            case 'deny': {
+                if (!game.found[other]) return fail(409, 'Deze melding loopt niet meer.');
+                game.found[other] = null;
+                game.denied = [...game.denied.slice(-9), { by: other, v: game.v + 1 }];
+                await this.save(game);
+                return ok(this.view(game, team));
+            }
+
+            case 'confirm': {
+                // Het team van de fiets bevestigt: het andere team wint en het spel is gedaan
+                if (!game.found[other]) return fail(409, 'Deze melding loopt niet meer.');
+                game.ended = { winner: other, at: now };
+                game.found = [null, null];
+                await this.save(game);
+                return ok(this.view(game, team));
             }
         }
         return fail(404, 'Onbekend adres.');
+    }
+
+    /**
+     * Wat een team meestuurt bij een opgeloste kaart: welke vraag gekopieerd werd (gedeeld, beide teams
+     * moeten dat weten) en, als het zelf de vraag stelde, het antwoord dat het kreeg (enkel voor dat team).
+     * @returns { shared } of { error }
+     */
+    fill(game, deck, team, index, asker, body) {
+        const card = deck[index];
+        const shared = {};
+        const mine = team === asker;
+        let target = card;
+        let answer = mine ? body.answer : null;
+        if (card.answerType === 'copyQuestion') {
+            const copy = mine && answer && answer.copy ? answer.copy.card : body.copy;
+            if (copy !== undefined && copy !== null) {
+                // Kopiëren kan enkel een vraag die het andere team stelde, en elke vraag maar één keer
+                const source = Number.isInteger(copy) ? game.solved[copy] : undefined;
+                const used = Object.entries(game.solved).some(([i, s]) => Number(i) !== index && s.copy === copy);
+                if (!source || source.by === asker || deck[copy].answerType === 'copyQuestion' || used) return { error: 'Die vraag kan niet gekopieerd worden.' };
+                shared.copy = copy;
+                target = deck[copy];
+            }
+            answer = answer && answer.copy ? answer.copy : null;
+        }
+        if (mine && answer) {
+            const clean = cleanAnswer(answer);
+            // De app tekent zones uit dit antwoord: het moet dus een antwoord zijn dat bij de vraag past,
+            // met de positie of wijken waar de vraag over gaat
+            if (clean.answer && Answers.asksQuestion(target)) {
+                const invalid = Answers.validatePayload(target, clean);
+                if (invalid) return { error: invalid };
+                const options = target.answerType === 'eliminateNeighborhood' ? clean.three : Answers.options(target);
+                if (options && !options.includes(clean.answer)) return { error: 'Dat antwoord past niet bij deze vraag.' };
+                if (Answers.wijkFromPosition(target)) clean.wijk = getNeighborhoodAtLocation(clean.position.lat, clean.position.lng).name;
+            }
+            game.teams[team].answers[index] = clean;
+        }
+        return { shared };
     }
 
     async save(game) {
@@ -282,55 +318,38 @@ export class GameRoom extends DurableObject {
         return this.seen[team] && age < 10 * 60 * 1000 ? Math.round(age / 1000) : null;
     }
 
-    /** Kaartnummers die nu in de flop liggen: het deck opnieuw afspelen met de opgeloste kaarten */
+    /**
+     * Kaartnummers die nu in de flop liggen: het deck opnieuw afspelen met de opgeloste kaarten.
+     * Zelfde regels als Game.applyView in de app, zodat app en server altijd dezelfde flop hebben.
+     */
     flop(game, deck) {
         const manager = new CardManager(game.code);
         for (const index of game.order) {
             const slot = manager.flop.findIndex(c => c.id === deck[index].id);
             if (slot !== -1) manager.discardCard(slot);
+            else manager.discarded.push(deck[index]);   // kwam in de flop door een kaart die later teruggezet werd
         }
         return manager.flop.map(c => deck.findIndex(d => d.id === c.id));
     }
 
     /**
      * Alles wat één team mag zien. Van het andere team zit hier enkel in: of het meedoet, of zijn
-     * fiets verstopt is, welke kaarten het vroeg of oploste, en de antwoorden die jullie zelf gaven.
+     * fiets verstopt is, of het de app open heeft, en welke kaarten opgelost zijn (door wie, en welke
+     * vraag er gekopieerd werd). De antwoorden zijn enkel die van het team zelf.
      * Pas als het spel gedaan is, komt daar hun fiets bij en hoeveel van het speelveld ze nog over hadden.
      */
-    view(game, team, deck) {
+    view(game, team) {
         const other = 1 - team;
         const me = game.teams[team];
         const them = game.teams[other];
-        const textOf = (answer) => (answer.copy ? answer.copy.answer : answer.answer) || null;
+        const deck = new CardManager(game.code).deck;
 
         const solved = game.order.map(i => {
-            const card = game.cards[i];
-            if (card.by === team) return { i, by: 'us', at: card.at, answer: card.answer };
-            // Jullie eigen antwoord: enkel de tekst, niet de positie of wijken van de vragers
-            const answer = { answer: textOf(card.answer) };
-            return { i, by: 'them', at: card.at, answer: card.answer.copy ? { copy: { card: card.answer.copy.card, ...answer } } : answer };
-        });
-
-        const claims = Object.entries(game.cards).filter(([, c]) => c.status === 'claimed').map(([i, card]) => {
-            const index = Number(i);
-            if (card.by === team) return { i: index, by: 'us', payload: card.payload };
-            // Vraag van de tegenstander: wat jullie nodig hebben om te antwoorden, berekend met jullie eigen fiets
-            const copy = card.payload.copy;
-            const target = copy !== undefined ? deck[copy] : deck[index];
-            const claim = { i: index, by: 'them' };
-            if (copy !== undefined) claim.copy = copy;
-            const choices = Answers.choices(target, me.bike, card.payload);
-            if (choices) {
-                claim.choices = choices;
-                if (card.payload.three) claim.three = card.payload.three;   // de 3 wijken die ze noemen: dat hoort bij de vraag
-            } else if (!Answers.asksQuestion(target) && Answers.hide(target, me.bike, me.checklist).photo) {
-                claim.say = Answers.hide(target, me.bike, me.checklist).text;   // "Stuur je foto naar links"
-            } else {
-                const result = Answers.resolve(target, me.bike, me.checklist, card.payload);
-                claim.say = result.error ? null : textOf(result.answer);
-                if (result.error) claim.error = result.error;
-            }
-            return claim;
+            const card = game.solved[i];
+            const item = { i, by: card.by === team ? 'us' : 'them', at: card.at };
+            if (card.copy !== undefined) item.copy = card.copy;
+            if (card.by === team && me.answers[i]) item.answer = me.answers[i];
+            return item;
         });
 
         // "Fiets gevonden": van de tegenstander enkel hoe ver hun gsm van jullie eigen fiets staat
@@ -352,9 +371,8 @@ export class GameRoom extends DurableObject {
             key: me.key,
             bike: me.bike, checklist: me.checklist, pct: me.pct,
             now, startedAt: game.startedAt,
-            opponent, solved, claims, found,
+            opponent, solved, found,
             ended: game.ended ? { winner: game.ended.winner === team ? 'us' : 'them', at: game.ended.at } : null,
-            rejected: game.rejected.filter(r => r.by === team).map(r => ({ i: r.i, v: r.v })),
             denied: game.denied.filter(d => d.by === team).map(d => ({ v: d.v }))
         };
     }

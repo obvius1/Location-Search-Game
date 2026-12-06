@@ -290,8 +290,9 @@ const Game = {
     /* ===== Spelen met de server ===== */
 
     /**
-     * Neem de stand van de spelserver over. De server is de baas: opgeloste kaarten, de flop en de
-     * zones worden telkens opnieuw opgebouwd uit wat hij stuurt (zie view() in server/worker.js).
+     * Neem de stand van de spelserver over. De server is de baas over welke kaarten opgelost zijn (en
+     * dus over de flop): die worden telkens opnieuw opgebouwd uit wat hij stuurt (zie view() in
+     * server/worker.js). De antwoorden zijn die van jullie eigen team; daaruit volgen de zones.
      * @returns true als de zones op de kaart veranderd zijn
      */
     applyView(view) {
@@ -299,12 +300,11 @@ const Game = {
         const cm = new CardManager(view.code);
         const deck = cm.deck;
         // De server telt kaarten in het deck; de app werkt met kaart-ID's
-        const local = (answer) => {
-            if (!answer || !answer.copy) return answer || {};
-            const { card, ...rest } = answer.copy;
-            return { copy: { cardId: deck[card].id, ...rest } };
+        const local = (s) => {
+            if (s.copy === undefined || !deck[s.copy]) return s.answer || {};
+            return { copy: { cardId: deck[s.copy].id, ...(s.answer || {}) } };
         };
-        const solved = view.solved.filter(s => deck[s.i]).map(s => ({ cardId: deck[s.i].id, by: s.by, answer: local(s.answer), at: s.at }));
+        const solved = view.solved.filter(s => deck[s.i]).map(s => ({ cardId: deck[s.i].id, by: s.by, answer: local(s), at: s.at }));
 
         this.cm = cm;
         const data = {
@@ -314,13 +314,17 @@ const Game = {
         };
         for (const s of solved) {
             const card = this.card(s.cardId);
-            // Zelfde regels als bij solve(): enkel jullie eigen vragen geven een zone
+            // Zelfde regels als bij solve(): enkel jullie eigen vragen geven een zone. Is het antwoord
+            // nog niet ingevuld (de tegenstander haalde de kaart al uit de flop), dan is er nog geen zone.
             if (s.by === 'us') {
-                if (card.answerType === 'copyQuestion' && s.answer.copy) this.applyZone(data, this.card(s.answer.copy.cardId), s.answer.copy, card.id);
-                else if (this.asksQuestion(card)) this.applyZone(data, card, s.answer, card.id);
+                const copy = s.answer.copy;
+                if (card.answerType === 'copyQuestion') { if (copy && copy.answer) this.applyZone(data, this.card(copy.cardId), copy, card.id); }
+                else if (this.asksQuestion(card) && s.answer.answer) this.applyZone(data, card, s.answer, card.id);
             }
+            // Zelfde regels als flop() op de server, zodat app en server altijd dezelfde flop hebben
             const slot = cm.flop.findIndex(c => c.id === s.cardId);
             if (slot !== -1) cm.discardCard(slot);
+            else cm.discarded.push(card);   // kwam in de flop door een kaart die later teruggezet werd
         }
         const zones = (d) => JSON.stringify([d.cardAnswers || [], d.exclusionZones || []]);
         const changed = old.seed !== data.seed || zones(old) !== zones(data);
@@ -329,6 +333,18 @@ const Game = {
         this.saveCards();
         this.lastAction = null;
         return changed;
+    },
+
+    /**
+     * Online: de kaart ligt al uit de flop met jullie als eerste (dat zei de tegenstander), maar
+     * hun antwoord is op dit toestel nog niet ingevuld. Zonder antwoord is er geen zone.
+     */
+    needsAnswer(s) {
+        if (!s || s.by !== 'us') return false;
+        const card = this.card(s.cardId);
+        const answer = s.answer || {};
+        if (card.answerType === 'copyQuestion') return !!answer.copy && this.asksQuestion(this.card(answer.copy.cardId)) && !answer.copy.answer;
+        return this.asksQuestion(card) && !answer.answer;
     },
 
     /** Vragen die je kan kopiëren: wat de tegenstander jullie vroeg (us) of wat jullie hen vroegen (them) */

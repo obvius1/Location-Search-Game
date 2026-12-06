@@ -1,13 +1,14 @@
 // Verbinding met de spelserver (server/worker.js). Komt de app van een adres zonder server
 // (bv. GitHub Pages), dan blijft alles werken zoals voorheen: elk toestel houdt zijn eigen spel bij.
 //
-// De server is de baas over het spel: dit bestand haalt de stand op (om de paar seconden) en
-// stuurt acties door. Wat de stand betekent voor het scherm, staat in ui.js (onServerView).
+// De server houdt de flop van beide teams gelijk: dit bestand haalt de stand op (om de paar seconden)
+// en stuurt door welke kaart opgelost is. Vragen en antwoorden gaan via de chat tussen de teams.
+// Wat de stand betekent voor het scherm, staat in ui-online.js (onServerView).
 
 const ONLINE_KEY = 'onlineSession';
 const SERVER_SEEN_KEY = 'serverSeen';
 const POLL_IDLE_MS = 6000;
-const POLL_BUSY_MS = 3000;      // er loopt een vraag, of het spel is nog niet gestart
+const POLL_BUSY_MS = 3000;      // het spel is nog niet gestart, of er loopt een melding "fiets gevonden"
 // Gebeurt er lang niets (een vergeten tabblad), dan veel trager: elke keer ophalen houdt het spel op de
 // server ongeveer 10 seconden wakker, en die rekentijd is op het gratis abonnement beperkt per dag.
 const QUIET_AFTER_MS = 10 * 60 * 1000;
@@ -26,7 +27,7 @@ class OnlineError extends Error {
 
 const Online = {
     available: false,   // staat er een spelserver achter dit adres?
-    session: null,      // { code, key, team, seenRejected }
+    session: null,      // { code, key, team, seenDenied, sentPct }
     view: null,         // laatste stand van de server (zie view() in server/worker.js)
     offline: false,     // de laatste poging om de stand op te halen mislukte
     gone: false,        // de server kent dit spel of deze sleutel niet meer
@@ -35,7 +36,7 @@ const Online = {
     oppActive: null,    // heeft de tegenstander de app open? null = onbekend
     reporting: false,
     lastActive: Date.now(),   // laatste wijziging in het spel of tik op dit toestel
-    onView: null,       // (view, vorige) => {} bij elke nieuwe stand
+    onView: null,       // (view, vorige, own) => {} bij elke nieuwe stand; own = wat act() meekreeg
     onStatus: null,     // () => {} als offline/gone verandert
     timer: null,
     syncing: false,
@@ -47,8 +48,8 @@ const Online = {
             const saved = JSON.parse(localStorage.getItem(ONLINE_KEY));
             if (saved && saved.session && saved.session.code && saved.session.key) {
                 this.session = saved.session;
-                // Een stand van een oudere versie van de app mist velden: die halen we opnieuw op
-                this.view = saved.view && saved.view.found ? saved.view : null;
+                // Een stand van een oudere versie van de app heeft een andere vorm: die halen we opnieuw op
+                this.view = saved.view && saved.view.found && !saved.view.claims ? saved.view : null;
             }
         } catch { /* geen of kapotte opslag: geen online spel */ }
     },
@@ -117,7 +118,7 @@ const Online = {
     },
 
     enter(result) {
-        this.session = { code: result.code, key: result.key, team: result.team, seenRejected: 0, seenDenied: 0 };
+        this.session = { code: result.code, key: result.key, team: result.team, seenDenied: 0 };
         this.view = null;
         this.offline = false;
         this.gone = false;
@@ -141,7 +142,7 @@ const Online = {
 
     /* ===== Stand ophalen ===== */
 
-    apply(view) {
+    apply(view, own = null) {
         if (!view || !view.code || !this.session || view.code !== this.session.code) return;   // { v }: niets veranderd
         if (this.view && view.v < this.view.v) return;                                           // ouder antwoord dat later binnenkwam
         const previous = this.view;
@@ -153,7 +154,7 @@ const Online = {
         if (Number.isFinite(view.now)) this.clock = view.now - Date.now();
         this.oppActive = this.isActive(view.opponent.seen);
         this.save();
-        if (this.onView) this.onView(view, previous);
+        if (this.onView) this.onView(view, previous, own);
     },
 
     setStatus(offline, gone = false) {
@@ -198,18 +199,19 @@ const Online = {
     },
 
     /**
-     * Een actie van dit team (bike, claim, withdraw, approve, reject, found, unfound, confirm, deny).
+     * Een actie van dit team (bike, solve, reopen, found, unfound, confirm, deny).
      * Gooit een OnlineError bij een weigering.
+     * @param own - gaat mee naar onView, zodat het scherm weet dat deze stand het gevolg is van een tik hier
      */
-    async act(action, body = {}) {
+    async act(action, body = {}, own = null) {
         const session = this.session;
         try {
             const view = await this.request('POST', `/games/${session.code}/${action}`, body);
             if (this.session !== session) return;
             this.setStatus(false);
-            this.apply(view);
+            this.apply(view, own);
         } catch (error) {
-            // De stand hier loopt mogelijk achter (bv. de vraag werd net ingetrokken): meteen bijwerken
+            // De stand hier loopt mogelijk achter (bv. het andere team loste de kaart net op): meteen bijwerken
             if (error.status === 409) this.sync();
             throw error;
         }
@@ -230,7 +232,7 @@ const Online = {
         if (quiet > QUIET_AFTER_MS) return POLL_QUIET_MS;
         const view = this.view;
         if (view && view.ended) return POLL_QUIET_MS;   // enkel nog de eindstand van de tegenstander kan bijwerken
-        const busy = !view || !view.bike || !view.opponent.hidden || view.claims.length > 0 || view.found.us || view.found.them;
+        const busy = !view || !view.bike || !view.opponent.hidden || view.found.us || view.found.them;
         return busy ? POLL_BUSY_MS : POLL_IDLE_MS;
     },
 

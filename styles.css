@@ -76,6 +76,7 @@ h1, h2, h3 { font-family: var(--f-head); font-stretch: 75%; font-weight: 800; li
 .btn[disabled] { opacity: .45; cursor: not-allowed; }
 .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .link { background: none; border: 0; padding: 6px 0; color: var(--water); font-weight: 700; text-decoration: underline; text-underline-offset: 3px; align-self: flex-start; }
+.link[disabled] { opacity: .55; text-decoration: none; }
 .field { display: flex; flex-direction: column; gap: 6px; }
 .field label, .field .label { font-weight: 700; font-size: 15px; }
 .input { width: 100%; border: 1.5px solid var(--line); border-radius: 6px; padding: 12px 14px; background: var(--surface); min-height: 50px; }
@@ -157,6 +158,8 @@ h1, h2, h3 { font-family: var(--f-head); font-stretch: 75%; font-weight: 800; li
 .scrim { position: absolute; inset: 0; background: rgba(8, 10, 12, .2); z-index: 1300; }
 .sheet { position: absolute; left: 0; right: 0; bottom: 0; z-index: 1301; max-height: 62%; overflow-y: auto; background: var(--surface); border-top: 4px solid var(--ink); padding: 14px 18px calc(18px + env(safe-area-inset-bottom, 0px)); display: flex; flex-direction: column; gap: 14px; }
 .sheet-head { display: flex; align-items: center; gap: 10px; font-size: 14px; color: var(--muted); }
+/* Een tik is onderweg naar de server: even niets aanraken */
+.sheet.busy > :not(.sheet-head) { opacity: .5; pointer-events: none; }
 /* Kaartvenster: vaste hoogte zodat het niet verspringt; de kop blijft staan bij scrollen */
 .sheet.card-sheet { height: 50%; max-height: none; }
 .sheet.card-sheet > * { flex: none; }

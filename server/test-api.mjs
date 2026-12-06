@@ -1,6 +1,8 @@
 // Test van de spelserver: speelt een volledig spel met twee teams tegen een draaiende server
-// (standaard http://localhost:8787, start die met `npm run dev`) en kijkt bij elk antwoord na dat
-// er niets van het andere team in zit. Pas als het spel gedaan is, mag de fiets van het andere team mee.
+// (standaard http://localhost:8787, start die met `npm run dev`) en kijkt na dat
+//   - beide teams na elke opgeloste kaart dezelfde flop hebben, met dezelfde volgende kaart;
+//   - er in geen enkel antwoord van de server iets van het andere team zit: fiets, checklist, sleutel,
+//     of de antwoorden en posities die het invulde. Pas als het spel gedaan is, mag de fiets mee.
 //
 //   node server/test-api.mjs [adres]
 
@@ -61,92 +63,163 @@ assert((await call(null, 'POST', G + '/join', {})).status === 409, 'een derde ka
 const mate = await call(0, 'POST', G + '/join', {});
 assert(mate.status === 200 && mate.data.team === 0, 'teamgenoot doet mee met de teamsleutel');
 
-// --- Fietsen verstoppen ---
+// --- De flop zoals de app hem opbouwt uit de opgeloste kaarten (Game.applyView) ---
 const deck = new CardManager(code).deck;
 const flopNow = (solvedOrder) => {
     const manager = new CardManager(code);
-    for (const i of solvedOrder) manager.discardCard(manager.flop.findIndex(c => c.id === deck[i].id));
+    for (const i of solvedOrder) {
+        const slot = manager.flop.findIndex(c => c.id === deck[i].id);
+        if (slot !== -1) manager.discardCard(slot);
+        else manager.discarded.push(deck[i]);
+    }
     return manager.flop.map(c => deck.findIndex(d => d.id === c.id));
 };
+const same = (x, y) => JSON.stringify(x) === JSON.stringify(y);
+const state = async (team) => (await call(team, 'GET', G + '/state')).data;
+/** Beide teams hebben dezelfde opgeloste kaarten in dezelfde volgorde, en dus dezelfde flop */
+async function inSync(expected, message) {
+    const [x, y] = [await state(0), await state(1)];
+    assert(same(x.solved.map(s => s.i), expected) && same(y.solved.map(s => s.i), expected), `${message}: beide teams hebben dezelfde opgeloste kaarten`);
+    assert(x.solved.every((s, n) => s.by !== y.solved[n].by), `${message}: wat voor het ene team "wij" is, is voor het andere "zij"`);
+    assert(same(flopNow(x.solved.map(s => s.i)), flopNow(y.solved.map(s => s.i))), `${message}: beide teams hebben dezelfde flop`);
+    return [x, y];
+}
 const checklist = (t) => ({ photos: {}, notes: { straat: SECRETS[t].straat, eenrichting: t ? 'Nee' : 'Ja', boom: 'Ja' } });
 
+// --- Fietsen verstoppen ---
 assert((await call(0, 'POST', G + '/bike', { location: { lat: 51.2, lng: 3.72 }, checklist: checklist(0) })).status === 400, 'fiets buiten het speelveld wordt geweigerd');
 const alone = await call(0, 'POST', G + '/bike', { location: SECRETS[0].bike, checklist: checklist(0) });
 assert(alone.status === 200 && alone.data.startedAt === null, 'team 1 verstopt zijn fiets; de klok loopt nog niet');
 assert((await call(0, 'POST', G + '/found', {})).status === 409, 'geen "fiets gevonden" voor het spel gestart is');
-assert((await call(0, 'POST', G + '/claim', { card: flopNow([])[0], payload: {} })).status === 409, 'geen vragen voor beide fietsen verstopt zijn');
+assert((await call(0, 'POST', G + '/solve', { card: flopNow([])[0], by: 'them' })).status === 409, 'geen kaarten oplossen voor beide fietsen verstopt zijn');
 const hidden = await call(1, 'POST', G + '/bike', { location: SECRETS[1].bike, checklist: checklist(1) });
 assert(hidden.status === 200 && hidden.data.bike.lat === SECRETS[1].bike.lat && hidden.data.opponent.hidden, 'team 2 verstopt zijn fiets en ziet zijn eigen fiets terug');
 assert(Number.isFinite(hidden.data.startedAt) && Math.abs(hidden.data.now - hidden.data.startedAt) < 5000, 'beide fietsen verstopt: de klok loopt');
 
-// --- Regels rond één vraag ---
-const first = flopNow([]).find(i => deck[i].answerType === 'dampoort' || deck[i].answerType === 'r40' || deck[i].answerType === 'leie-schelde' || deck[i].answerType === 'edgeDistance') ?? flopNow([])[0];
-const payloadFor = (card, team) => ({ position: SECRETS[team].seeker, wijk: 'Binnenstad', three: ['Binnenstad', 'Ledeberg', 'Dampoort'] });
-assert((await call(0, 'POST', G + '/claim', { card: 999, payload: {} })).status === 400, 'onbekende kaart');
-const notInFlop = deck.findIndex((_, i) => !flopNow([]).includes(i));
-assert((await call(0, 'POST', G + '/claim', { card: notInFlop, payload: payloadFor(deck[notInFlop], 0) })).status === 409, 'kaart buiten de flop kan niet gevraagd worden');
-assert((await call(0, 'POST', G + '/claim', { card: first, payload: payloadFor(deck[first], 0) })).status === 200, 'team 1 stelt een vraag');
-assert((await call(0, 'POST', G + '/claim', { card: first, payload: payloadFor(deck[first], 0) })).status === 200, 'dezelfde vraag nog eens sturen (antwoord ging verloren) mag');
-assert((await call(1, 'POST', G + '/claim', { card: first, payload: payloadFor(deck[first], 1) })).status === 409, 'dezelfde kaart kan niet twee keer gevraagd worden');
-assert((await call(0, 'POST', G + '/approve', { card: first })).status === 409, 'je kan je eigen vraag niet zelf beantwoorden');
-assert((await call(1, 'POST', G + '/withdraw', { card: first })).status === 409, 'enkel de vrager kan intrekken');
-assert((await call(0, 'POST', G + '/bike', { location: SECRETS[0].bike, checklist: checklist(0) })).status === 409, 'fiets verplaatsen kan niet meer zodra er gevraagd is');
-assert((await call(1, 'POST', G + '/reject', { card: first })).status === 200, 'de tegenstander weigert');
-a = (await call(0, 'GET', G + '/state')).data;
-assert(a.claims.length === 0 && a.rejected.some(r => r.i === first), 'de vrager ziet dat er geweigerd werd');
-assert((await call(0, 'POST', G + '/claim', { card: first, payload: payloadFor(deck[first], 0) })).status === 200, 'opnieuw vragen kan');
-assert((await call(0, 'POST', G + '/withdraw', { card: first })).status === 200, 'de vrager trekt in');
-
-const posCard = deck.findIndex(c => Answers.needsPosition(c));
-if (flopNow([]).includes(posCard)) {
-    assert((await call(0, 'POST', G + '/claim', { card: posCard, payload: {} })).status === 400, 'positievraag zonder positie');
-    assert((await call(0, 'POST', G + '/claim', { card: posCard, payload: { position: { lat: 3.72, lng: 51.05 } } })).status === 400, 'verwisselde positie');
+// --- Wat het team dat eerst was invult: het antwoord dat het in de chat kreeg ---
+// De test berekent dat antwoord met dezelfde code als de app van het andere team (Answers.resolve).
+const payloadFor = (team) => ({ position: SECRETS[team].seeker, wijk: 'Binnenstad', three: ['Binnenstad', 'Ledeberg', 'Dampoort'] });
+function answerFor(target, asker) {
+    const hider = 1 - asker;
+    const payload = payloadFor(asker);
+    const options = Answers.choices(target, SECRETS[hider].bike, payload);
+    const resolved = Answers.resolve(target, SECRETS[hider].bike, checklist(hider), payload, options ? options[options.length - 1] : undefined);
+    assert(!resolved.error, `de test kan het antwoord zelf berekenen (${resolved.error})`);
+    return resolved.answer;
 }
 
-// --- Volledig spel: de teams vragen om beurten tot de flop op is ---
+// --- Regels rond één kaart ---
+const first = flopNow([]).find(i => ['dampoort', 'r40', 'leie-schelde', 'edgeDistance'].includes(deck[i].answerType)) ?? flopNow([]).find(i => Answers.asksQuestion(deck[i]));
+const firstAnswer = answerFor(deck[first], 0);
+const notInFlop = deck.findIndex((_, i) => !flopNow([]).includes(i));
+assert((await call(0, 'POST', G + '/solve', { card: 999, by: 'us' })).status === 400, 'onbekende kaart');
+assert((await call(0, 'POST', G + '/solve', { card: first })).status === 400, 'oplossen zonder te zeggen wie eerst was');
+assert((await call(0, 'POST', G + '/solve', { card: notInFlop, by: 'us', answer: {} })).status === 409, 'een kaart buiten de flop kan niet opgelost worden');
+assert((await call(0, 'POST', G + '/reopen', { card: first })).status === 409, 'een kaart die in de flop ligt, kan er niet in teruggezet worden');
+assert((await call(0, 'POST', G + '/solve', { card: first, by: 'us', answer: { answer: 'Misschien' } })).status === 400, 'een antwoord dat niet bij de vraag past, wordt geweigerd');
+
+// Team 2 antwoordde in de chat en tikt "Geantwoord, kaart uit de flop": de kaart is weg bij beide teams
+const out = await call(1, 'POST', G + '/solve', { card: first, by: 'them' });
+assert(out.status === 200 && same(out.data.solved.map(s => [s.i, s.by]), [[first, 'them']]), 'team 2 haalt de kaart uit de flop: team 1 was eerst');
+let [x, y] = await inSync([first], 'na "kaart uit de flop"');
+assert(x.solved[0].by === 'us' && !('answer' in x.solved[0]), 'team 1 ziet de kaart als opgelost door zijn team, nog zonder antwoord');
+assert(!flopNow([first]).includes(first) && flopNow([first]).length === 12, 'de kaart is uit de flop en er kwam een nieuwe in de plaats');
+assert((await call(0, 'POST', G + '/bike', { location: SECRETS[0].bike, checklist: checklist(0) })).status === 409, 'fiets verplaatsen kan niet meer zodra er een kaart opgelost is');
+assert((await call(1, 'POST', G + '/solve', { card: first, by: 'them' })).status === 200, 'dezelfde tik nog eens sturen (antwoord ging verloren) mag');
+assert((await call(1, 'POST', G + '/solve', { card: first, by: 'us', answer: firstAnswer })).status === 409, 'team 2 kan niet alsnog zeggen dat het zelf eerst was');
+assert((await call(0, 'POST', G + '/solve', { card: first, by: 'them' })).status === 409, 'team 1 kan niet alsnog zeggen dat team 2 eerst was');
+
+// Team 1 vult het antwoord in dat het in de chat kreeg: enkel team 1 krijgt dat terug
+const filled = await call(0, 'POST', G + '/solve', { card: first, by: 'us', answer: firstAnswer });
+assert(filled.status === 200 && filled.data.solved[0].answer.answer === firstAnswer.answer, 'team 1 vult het antwoord in en krijgt het terug');
+[x, y] = await inSync([first], 'na het invullen van het antwoord');
+assert(!('answer' in y.solved[0]), 'team 2 krijgt het antwoord dat team 1 invulde niet te zien');
+const other = Answers.options(deck[first]).find(o => o !== firstAnswer.answer);
+assert((await call(0, 'POST', G + '/solve', { card: first, by: 'us', answer: { ...firstAnswer, answer: other } })).status === 200, 'team 1 verbetert zijn antwoord');
+assert((await state(0)).solved[0].answer.answer === other, 'het verbeterde antwoord is bewaard');
+
+// Verkeerd gekozen: terug in de flop, bij beide teams
+assert((await call(1, 'POST', G + '/reopen', { card: first })).status === 200, 'team 2 zet de kaart terug in de flop');
+[x, y] = await inSync([], 'na "terug in de flop"');
+assert(same(flopNow([]), flopNow(x.solved.map(s => s.i))) && flopNow([]).includes(first), 'de kaart ligt weer in de flop en de kaart die in de plaats kwam is weg');
+assert((await call(1, 'POST', G + '/reopen', { card: first })).status === 409, 'twee keer terugzetten kan niet');
+
+const posCard = flopNow([]).find(i => Answers.needsPosition(deck[i]));
+if (posCard !== undefined) {
+    const good = answerFor(deck[posCard], 0);
+    assert((await call(0, 'POST', G + '/solve', { card: posCard, by: 'us', answer: { answer: good.answer } })).status === 400, 'antwoord op een positievraag zonder positie');
+    assert((await call(0, 'POST', G + '/solve', { card: posCard, by: 'us', answer: { answer: good.answer, position: { lat: 3.72, lng: 51.05 } } })).status === 400, 'verwisselde positie');
+}
+
+// Een kaart die in de flop kwam door een kaart die later teruggezet werd, blijft opgelost
+{
+    const [p, q] = flopNow([]).filter(i => deck[i].phase === 1);
+    const drawn = flopNow([p]).find(i => !flopNow([]).includes(i));
+    assert((await call(0, 'POST', G + '/solve', { card: p, by: 'them' })).status === 200 && (await call(0, 'POST', G + '/solve', { card: drawn, by: 'them' })).status === 200, 'twee kaarten na elkaar oplossen');
+    assert((await call(0, 'POST', G + '/reopen', { card: p })).status === 200, 'de eerste terugzetten');
+    [x] = await inSync([drawn], 'na terugzetten van een oudere kaart');
+    const flop = flopNow([drawn]);
+    assert(flop.includes(p) && !flop.includes(drawn) && flop.filter(i => deck[i].phase === 1).length === 4, 'de teruggezette kaart ligt in de flop, de andere blijft opgelost');
+    assert((await call(1, 'POST', G + '/solve', { card: q, by: 'us', answer: answerFor(deck[q], 1) })).status === 200, 'daarna gewoon verder spelen');
+    await inSync([drawn, q], 'na verder spelen');
+    assert((await call(0, 'POST', G + '/reopen', { card: drawn })).status === 200 && (await call(1, 'POST', G + '/reopen', { card: q })).status === 200, 'alles terug in de flop');
+    await inSync([], 'terug bij het begin');
+}
+
+// --- Volledig spel: de teams zijn om beurten eerst tot de flop op is ---
+// Afwisselend haalt het team dat eerst was de kaart uit de flop (met het antwoord erbij), of het andere
+// team (dat net antwoordde in de chat), waarna het eerste team het antwoord invult.
 const order = [];
 const solvedBy = {};
-let stuck = 0;
-for (let turn = 0; stuck < 2 && turn < 200; turn++) {
+let stuck = 0, turn = 0;
+for (; stuck < 2 && turn < 200; turn++) {
     const asker = turn % 2, hider = 1 - asker;
-    const copyable = order.filter(i => solvedBy[i] === hider && deck[i].answerType !== 'copyQuestion' && !order.some(j => deck[j].answerType === 'copyQuestion' && solvedBy['copy' + j] === i));
+    const copyable = order.filter(i => solvedBy[i] === hider && deck[i].answerType !== 'copyQuestion' && !order.some(j => solvedBy['copy' + j] === i));
     const index = flopNow(order).find(i => deck[i].answerType !== 'copyQuestion' || copyable.length);
     if (index === undefined) { stuck++; continue; }
     stuck = 0;
     const card = deck[index];
     const copy = card.answerType === 'copyQuestion' ? copyable[0] : undefined;
     const target = copy !== undefined ? deck[copy] : card;
-    const payload = { ...payloadFor(target, asker), ...(copy !== undefined ? { copy } : {}) };
+    const expected = answerFor(target, asker);
+    const answer = copy !== undefined ? { copy: { card: copy, ...expected } } : expected;
 
-    const claimed = await call(asker, 'POST', G + '/claim', { card: index, payload });
-    assert(claimed.status === 200, `vraag stellen voor kaart ${index} (${target.answerType || 'taak'}): ${JSON.stringify(claimed.data)}`);
-
-    const seen = (await call(hider, 'GET', G + '/state')).data.claims.find(c => c.i === index);
-    assert(seen && seen.by === 'them' && !('payload' in seen), 'het andere team ziet de vraag, zonder positie of wijken van de vrager');
-    const choice = seen.choices ? seen.choices[seen.choices.length - 1] : undefined;
-    const expected = Answers.resolve(target, SECRETS[hider].bike, checklist(hider), payload, choice);
-    assert(!expected.error, `de test kan het antwoord zelf berekenen (${expected.error})`);
-    if (!seen.choices && Answers.asksQuestion(target)) assert(seen.say === expected.answer.answer, `het team van de fiets ziet zijn antwoord vooraf (${seen.say} / ${expected.answer.answer})`);
-
-    const approved = await call(hider, 'POST', G + '/approve', { card: index, choice });
-    assert(approved.status === 200, `antwoorden op kaart ${index}: ${JSON.stringify(approved.data)}`);
+    if (Math.floor(turn / 2) % 2 === 0) {
+        const solved = await call(asker, 'POST', G + '/solve', { card: index, by: 'us', answer });
+        assert(solved.status === 200, `kaart ${index} oplossen (${target.answerType || 'taak'}): ${JSON.stringify(solved.data)}`);
+    } else {
+        const taken = await call(hider, 'POST', G + '/solve', { card: index, by: 'them', ...(copy !== undefined ? { copy } : {}) });
+        assert(taken.status === 200, `kaart ${index} uit de flop halen: ${JSON.stringify(taken.data)}`);
+        const waiting = (await state(asker)).solved.find(s => s.i === index);
+        assert(waiting && waiting.by === 'us' && !('answer' in waiting) && waiting.copy === copy, 'het team dat eerst was ziet de kaart uit de flop, nog zonder antwoord');
+        const late = await call(asker, 'POST', G + '/solve', { card: index, by: 'us', answer });
+        assert(late.status === 200, `antwoord invullen voor kaart ${index}: ${JSON.stringify(late.data)}`);
+    }
     order.push(index);
     solvedBy[index] = asker;
     if (copy !== undefined) solvedBy['copy' + index] = copy;
 
-    const mine = (await call(asker, 'GET', G + '/state')).data;
-    const entry = mine.solved[mine.solved.length - 1];
-    const got = entry.answer.copy ? entry.answer.copy : entry.answer;
-    assert(entry.i === index && entry.by === 'us', 'de vrager ziet de kaart als opgelost door zijn team');
-    assert((got.answer ?? null) === (expected.answer.answer ?? null), `antwoord van de server (${got.answer}) = antwoord uit de app-code (${expected.answer.answer}) voor ${target.answerType || 'taak'}`);
-    if (Answers.wijkFromPosition(target)) assert(got.wijk === getNeighborhoodAtLocation(SECRETS[asker].seeker.lat, SECRETS[asker].seeker.lng).name, 'de wijk van de vrager komt mee terug');
-    assert(JSON.stringify(mine.solved.map(s => s.i)) === JSON.stringify(order), 'beide teams hebben dezelfde volgorde van opgeloste kaarten');
+    const [mine, theirs] = [await state(asker), await state(hider)];
+    const entry = mine.solved[mine.solved.length - 1], seen = theirs.solved[theirs.solved.length - 1];
+    assert(same(mine.solved.map(s => s.i), order) && same(theirs.solved.map(s => s.i), order), 'beide teams hebben dezelfde opgeloste kaarten in dezelfde volgorde');
+    assert(same(flopNow(mine.solved.map(s => s.i)), flopNow(order)) && same(flopNow(theirs.solved.map(s => s.i)), flopNow(order)), 'beide teams hebben dezelfde flop');
+    assert(entry.i === index && entry.by === 'us' && seen.by === 'them', 'wie eerst was klopt voor beide teams');
+    assert((entry.answer.answer ?? null) === (expected.answer ?? null), `het team dat eerst was krijgt zijn antwoord terug (${entry.answer.answer} / ${expected.answer})`);
+    assert(!('answer' in seen) && same(Object.keys(seen).sort(), copy !== undefined ? ['at', 'by', 'copy', 'i'] : ['at', 'by', 'i']), 'het andere team ziet enkel dat de kaart opgelost is, niet wat er geantwoord werd');
+    assert(entry.copy === copy && seen.copy === copy, 'welke vraag gekopieerd werd, weten beide teams');
+    if (Answers.wijkFromPosition(target)) assert(entry.answer.wijk === getNeighborhoodAtLocation(SECRETS[asker].seeker.lat, SECRETS[asker].seeker.lng).name, 'de wijk van de positie komt mee terug');
 }
 const remaining = flopNow(order);
 assert(remaining.every(i => deck[i].answerType === 'copyQuestion'), `alle kaarten zijn opgelost (over: ${remaining.length})`);
+{
+    const copier = order.find(i => deck[i].answerType === 'copyQuestion');
+    if (copier !== undefined) {
+        assert((await call(0, 'POST', G + '/reopen', { card: solvedBy['copy' + copier] })).status === 409, 'een gekopieerde vraag kan niet terug in de flop zolang de kopie bestaat');
+    }
+}
 
 // --- Tijden, aanwezigheid en het zoekgebied ---
-a = (await call(0, 'GET', G + '/state')).data;
+a = await state(0);
 assert(a.solved.every(s => Number.isFinite(s.at) && s.at >= a.startedAt), 'elke opgeloste kaart heeft een tijdstip');
 assert(a.ended === null && a.found.us === null && a.found.them === null, 'het spel loopt nog');
 assert(!('bike' in a.opponent) && !('pct' in a.opponent), 'tijdens het spel zit er niets over de fiets of het zoekgebied van de tegenstander in de stand');
@@ -157,7 +230,7 @@ assert((await call(1, 'POST', G + '/progress', { pct: 150 })).status === 400, 'e
 const progress = await call(0, 'POST', G + '/progress', { pct: 12.34 });
 assert(progress.status === 200 && progress.data.v === a.v, 'het zoekgebied melden verandert de stand niet');
 assert((await call(1, 'POST', G + '/progress', { pct: 40 })).status === 200, 'team 2 meldt zijn zoekgebied');
-let b = (await call(1, 'GET', G + '/state')).data;
+let b = await state(1);
 assert(b.pct === 40 && !('pct' in b.opponent), 'elk team ziet enkel zijn eigen zoekgebied');
 
 // --- Fiets gevonden: melden, ontkennen, intrekken, bevestigen ---
@@ -167,14 +240,14 @@ const claimedFound = await call(0, 'POST', G + '/found', { position: near });
 assert(claimedFound.status === 200 && Number.isFinite(claimedFound.data.found.us.at) && !('distance' in claimedFound.data.found.us), 'team 1 meldt dat het de fiets vond en krijgt geen afstand terug');
 assert((await call(0, 'POST', G + '/found', { position: near })).status === 200, 'dezelfde melding nog eens sturen mag');
 assert((await call(0, 'POST', G + '/confirm', {})).status === 409, 'je kan je eigen melding niet zelf bevestigen');
-b = (await call(1, 'GET', G + '/state')).data;
+b = await state(1);
 assert(b.found.them && b.found.them.distance > 5 && b.found.them.distance < 20 && !('position' in b.found.them), `team 2 ziet hoe ver hun gsm van zijn fiets staat (${b.found.them && b.found.them.distance} m), niet waar`);
 assert((await call(1, 'POST', G + '/deny', {})).status === 200, 'team 2 ontkent');
-a = (await call(0, 'GET', G + '/state')).data;
+a = await state(0);
 assert(a.found.us === null && a.denied.length === 1 && a.ended === null, 'team 1 ziet dat er ontkend werd; het spel loopt verder');
 assert((await call(1, 'POST', G + '/deny', {})).status === 409, 'twee keer ontkennen kan niet');
 assert((await call(0, 'POST', G + '/found', {})).status === 200, 'melden zonder positie kan ook');
-b = (await call(1, 'GET', G + '/state')).data;
+b = await state(1);
 assert(b.found.them && b.found.them.distance === null, 'zonder positie is de afstand onbekend');
 assert((await call(0, 'POST', G + '/unfound', {})).status === 200, 'team 1 trekt zijn melding in');
 assert((await call(0, 'POST', G + '/unfound', {})).status === 409, 'twee keer intrekken kan niet');
@@ -187,10 +260,11 @@ const confirmed = await call(1, 'POST', G + '/confirm', {});
 b = confirmed.data;
 assert(confirmed.status === 200 && b.ended.winner === 'them' && Number.isFinite(b.ended.at), 'team 2 bevestigt: team 1 wint');
 assert(b.opponent.bike.lat === SECRETS[0].bike.lat && b.opponent.bike.lng === SECRETS[0].bike.lng && b.opponent.pct === 12.3, 'na het einde ziet team 2 de fiets en het zoekgebied van team 1');
-a = (await call(0, 'GET', G + '/state')).data;
+a = await state(0);
 assert(a.ended.winner === 'us' && a.opponent.bike.lat === SECRETS[1].bike.lat && a.opponent.pct === 40 && a.found.us === null, 'team 1 ziet dat het won, en de fiets van team 2');
-assert(a.claims.length === 0, 'na het einde lopen er geen vragen meer');
-for (const [action, body] of [['claim', { card: remaining[0] ?? 0, payload: {} }], ['found', {}], ['unfound', {}], ['confirm', {}], ['deny', {}], ['bike', { location: SECRETS[0].bike, checklist: checklist(0) }], ['approve', { card: 0 }]]) {
+assert(same(a.solved.map(s => s.i), order) && a.solved.filter(s => s.by === 'them').every(s => !('answer' in s)), 'ook na het einde blijven de antwoorden van het andere team geheim');
+const actions = [['solve', { card: remaining[0] ?? 0, by: 'them' }], ['reopen', { card: order[0] }], ['found', {}], ['unfound', {}], ['confirm', {}], ['deny', {}], ['bike', { location: SECRETS[0].bike, checklist: checklist(0) }]];
+for (const [action, body] of actions) {
     assert((await call(0, 'POST', G + '/' + action, body)).status === 409, `na het einde kan "${action}" niet meer`);
 }
 assert((await call(0, 'POST', G + '/progress', { pct: 9 })).status === 200, 'het zoekgebied kan na het einde nog bijgewerkt worden');
@@ -199,4 +273,4 @@ assert(b.opponent && b.opponent.pct === 9, 'de eindstand van de tegenstander wer
 const late = await call(0, 'POST', G + '/join', {});
 assert(late.status === 200 && late.data.team === 0, 'een teamgenoot kan na het einde nog meedoen om de eindstand te zien');
 
-console.log(`OK: ${checks} controles, ${order.length} kaarten opgelost in spel ${code}, geen enkel geheim gelekt.`);
+console.log(`OK: ${checks} controles, ${order.length} kaarten opgelost in spel ${code}, beide flops altijd gelijk, geen enkel geheim gelekt.`);

@@ -29,7 +29,7 @@ Een locatiegebaseerd spel voor 2 teams in Gent, geïnspireerd door Jet Lag: The 
 ### Met of zonder server
 De app werkt op twee manieren, afhankelijk van waar ze gehost wordt:
 
-- **Met de spelserver (Cloudflare)**: één team maakt een spel en deelt de spelcode; teamgenoten doen mee met de teamlink. Wie een taak deed, tikt **Wij deden de taak**. Het andere team kijkt het bewijs na en stuurt zijn antwoord, dat de server zelf uitrekent met hun fietslocatie. Niemand tikt nog antwoorden of coördinaten over, en geen team kan de fiets van het andere team zien. Enkel het bewijs (foto, filmpje) gaat nog via WhatsApp/Messenger. Wie de fiets vindt, tikt **Fiets gevonden**; bevestigt het andere team, dan toont de app de eindstand (speeltijd, kaarten per team, zoekgebied) en beide fietsen op de kaart.
+- **Met de spelserver (Cloudflare)**: één team maakt een spel en deelt de spelcode; teamgenoten doen mee met de teamlink. Vragen, antwoorden, bewijsfoto's en GPS-coördinaten gaan nog altijd via WhatsApp/Messenger. De server houdt enkel de flop gelijk: lost een team een kaart op, dan is ze ook bij het andere team (en bij elke teamgenoot) opgelost en komt bij iedereen dezelfde volgende kaart. Geen team kan de fiets of de ingevulde antwoorden van het andere team zien. Wie de fiets vindt, tikt **Fiets gevonden**; bevestigt het andere team, dan toont de app de eindstand (speeltijd, kaarten per team, zoekgebied) en beide fietsen op de kaart.
 - **Zonder server (GitHub Pages, of "Spelen zonder internet")**: alles verloopt lokaal zoals hierboven beschreven. Antwoorden, bewijsfoto's en GPS-coördinaten worden via chat gedeeld.
 
 ## 🗺️ Vragen
@@ -71,7 +71,7 @@ De app en de spelserver draaien samen als één Cloudflare Worker (`server/worke
 4. `npm run deploy`
 5. De app staat op `https://jet-lag-gent.<jouw-subdomein>.workers.dev`
 
-Lokaal uitproberen: `npm run dev` (http://localhost:8787). Testen: `npm test` (spelcode) en, met de lokale server aan, `npm run test:api` (volledig spel met twee teams, kijkt ook na dat er niets van het andere team lekt).
+Lokaal uitproberen: `npm run dev` (http://localhost:8787). Testen: `npm test` (spelcode) en, met de lokale server aan, `npm run test:api` (volledig spel met twee teams, kijkt na dat beide teams altijd dezelfde flop hebben en dat er niets van het andere team lekt).
 
 Niet uitrollen met gewijzigde kaarten (`data/cards.json`) terwijl er een spel loopt: de kaartnummers van dat spel wijzen dan naar andere vragen.
 
@@ -120,7 +120,7 @@ gent-location-game/
 
 ### Features
 - ✅ **Werkt zonder server** — volledig client-side op GitHub Pages
-- ✅ **Optionele spelserver** — op Cloudflare houdt de server het spel bij en rekent hij de antwoorden uit
+- ✅ **Optionele spelserver** — op Cloudflare houdt de server de flop gelijk voor beide teams
 - ✅ **Mobile-first** — geoptimaliseerd voor smartphones
 - ✅ **PWA** — installeerbaar, werkt offline na eerste load
 - ✅ **Live locatie** — blauw pulserende dot toont je huidige positie
