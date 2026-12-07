@@ -1233,8 +1233,8 @@ document.addEventListener('click', (event) => {
     if (t.id === 'install-app' && installPrompt) {
         const prompt = installPrompt;
         installPrompt = null;
-        prompt.prompt();
-        prompt.userChoice.finally(() => render());
+        // Een aanbod van de browser kan maar één keer getoond worden: daarna is de knop weg tot de browser het opnieuw aanbiedt
+        Promise.resolve().then(() => prompt.prompt()).then(() => prompt.userChoice).catch(() => {}).finally(() => render());
         return;
     }
     if (t.id === 'toggle-legend') { ui.legend = !ui.legend; renderMapOverlay(); return; }
@@ -1600,16 +1600,18 @@ function keepAwakeOn() {
 // Tijdens een spel blijft het scherm aan, zodat de kaart en de live locatie blijven lopen.
 // De browser laat het slot los zodra de app naar de achtergrond gaat: daarom opnieuw vragen bij terugkeer.
 async function syncWakeLock() {
-    const want = ui.screen === 'game' && keepAwakeOn() && document.visibilityState === 'visible';
+    const wanted = () => ui.screen === 'game' && keepAwakeOn() && document.visibilityState === 'visible';
     if (!('wakeLock' in navigator)) return;
-    if (!want) {
+    if (wakeLock && wakeLock.released) wakeLock = null;      // losgelaten zonder dat de browser het meldde
+    if (!wanted()) {
         if (wakeLock) { const lock = wakeLock; wakeLock = null; lock.release().catch(() => {}); }
         return;
     }
     if (wakeLock) return;
     try {
         const lock = await navigator.wakeLock.request('screen');
-        if (wakeLock) { lock.release().catch(() => {}); return; }
+        // Intussen al een slot, of niet meer nodig (schakelaar uit, spel verlaten): meteen teruggeven
+        if (wakeLock || !wanted()) { lock.release().catch(() => {}); return; }
         wakeLock = lock;
         lock.addEventListener('release', () => { if (wakeLock === lock) wakeLock = null; });
     } catch { /* geweigerd (bv. spaarstand): het scherm dooft dan gewoon */ }
@@ -1639,7 +1641,7 @@ window.addEventListener('appinstalled', () => {
 function deviceBlock() {
     const install = isInstalled() ? ''
         : installPrompt ? '<button class="btn" id="install-app">Zet op startscherm</button>'
-        : isIos() ? '<p class="why">Op startscherm: deelknop van Safari, dan "Zet op beginscherm".</p>' : '';
+        : isIos() ? '<p class="why">Op startscherm: de deelknop, dan "Zet op beginscherm".</p>' : '';
     const awake = 'wakeLock' in navigator
         ? `<label class="toggle"><div class="txt"><div class="q" style="font-weight:700">Scherm aan houden</div><div class="meta">Tijdens het spel dooft het scherm niet. Uitzetten spaart batterij.</div></div>
                 <input type="checkbox" class="switch" id="awake-toggle" ${keepAwakeOn() ? 'checked' : ''} aria-label="Scherm aan houden"></label>` : '';

@@ -56,7 +56,11 @@ function initializeMap() {
     }).addTo(map);
 
     // De WEC (centrum): een klein punt, zodat het niet tussen de fietsen en de vraagpunten opvalt
-    L.circleMarker([LOCATIONS.center.lat, LOCATIONS.center.lng], { radius: 4, color: '#fff', weight: 1.5, fillColor: '#111417', fillOpacity: 1 })
+    // In een eigen laag boven de zones, met een onzichtbare rand errond zodat je het met een vinger raakt
+    map.createPane('wec').style.zIndex = 450;
+    L.circleMarker([LOCATIONS.center.lat, LOCATIONS.center.lng], { pane: 'wec', radius: 14, stroke: false, fillOpacity: 0 })
+        .addTo(map).bindPopup('<b>WEC</b><br>Centrum van het speelveld');
+    L.circleMarker([LOCATIONS.center.lat, LOCATIONS.center.lng], { pane: 'wec', radius: 4, color: '#fff', weight: 1.5, fillColor: '#111417', fillOpacity: 1 })
         .addTo(map).bindPopup('<b>WEC</b><br>Centrum van het speelveld');
 
     // Speelveldgrootte in teksten, afgeleid van GAME_RADIUS (bv. 3500 → "3,5")
