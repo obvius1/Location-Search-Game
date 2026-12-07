@@ -3,22 +3,23 @@
 // of om de lijst te verversen: npm run streets
 //
 // - De schrijfwijze komt uit het adressenregister van Vlaanderen (Basisregisters), per gemeente.
-// - Waar een straat ligt, komt uit de wegsegmenten van Stad Gent en uit OpenStreetMap. Hun schrijfwijze
-//   wordt niet overgenomen: "Coupure Links" op OpenStreetMap heet officieel "Coupure". Wat daar een naam
-//   heeft maar geen officiële straat is (bruggen, parken, perrons, paadjes), valt zo vanzelf weg.
+// - Waar een straat ligt, komt uit de wegsegmenten van Stad Gent en uit OpenStreetMap: een straat telt mee
+//   als haar tracé ergens binnen het speelveld komt. Hun schrijfwijze wordt niet overgenomen: "Coupure Links"
+//   op OpenStreetMap heet officieel "Coupure". Wat daar een naam heeft maar geen officiële straat is
+//   (bruggen, parken, perrons, paadjes), valt zo vanzelf weg.
 
 import { writeFileSync } from 'node:fs';
 import { GAME_RADIUS, LOCATIONS, calculateDistance } from './engine.generated.js';
 
 const TOWNS = ['Gent', 'Destelbergen', 'Merelbeke-Melle'];     // de gemeenten waar het speelveld in ligt; Gent gaat voor
-const MARGIN = 300;         // een straat waarvan het midden net buiten het veld ligt, loopt er vaak nog in
+const EDGE = 25;            // de middellijn van een straat mag net buiten het veld liggen: de stoep ligt er dan nog in
 const REGISTER = 'https://api.basisregisters.vlaanderen.be/v2/straatnamen';
-const SEGMENTS = 'https://data.stad.gent/api/explore/v2.1/catalog/datasets/wegsegmenten-gent/exports/json?select=straatnaam,geo_point_2d';
+const SEGMENTS = 'https://data.stad.gent/api/explore/v2.1/catalog/datasets/wegsegmenten-gent/exports/json?select=straatnaam,geometry';
 const OVERPASS = 'https://overpass-api.de/api/interpreter';
 const NO_STREET = new Set(['platform', 'proposed', 'construction']);    // OpenStreetMap: perrons en wat nog niet bestaat
 
 const center = LOCATIONS.center;
-const reach = GAME_RADIUS + MARGIN;
+const reach = GAME_RADIUS + EDGE;
 const tidy = (name) => String(name || '').replace(/\s+/g, ' ').trim();
 const norm = (name) => tidy(name).normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 const loose = (name) => norm(name).replace(/[^\p{L}\p{N}]/gu, '');     // "Ter Luchte doorgang" = "Ter Luchtedoorgang"
@@ -36,20 +37,39 @@ async function getJson(url, options = {}) {
     }
 }
 
-// --- Waar liggen de straten? ---
+// --- Welke straten komen in het speelveld? ---
+// Meters per graad rond het centrum, met dezelfde afstandsmaat als het spel. Plat rekenen scheelt op
+// deze schaal centimeters.
+const perLat = calculateDistance(center.lat, center.lng, center.lat + 0.01, center.lng) * 100;
+const perLng = calculateDistance(center.lat, center.lng, center.lat, center.lng + 0.01) * 100;
+
+/** Kleinste afstand van het centrum tot een lijn van [lng, lat]-punten */
+function distanceToCenter(line) {
+    const points = line.map(([lng, lat]) => [(lng - center.lng) * perLng, (lat - center.lat) * perLat]);
+    let best = Math.hypot(...points[0]);
+    for (let i = 1; i < points.length; i++) {
+        const [ax, ay] = points[i - 1], [bx, by] = points[i];
+        const dx = bx - ax, dy = by - ay;
+        const along = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / (dx * dx + dy * dy || 1)));
+        best = Math.min(best, Math.hypot(ax + along * dx, ay + along * dy));
+    }
+    return best;
+}
+
 const located = new Map();      // naam -> { gent: komt uit de wegsegmenten van Gent }
-function seen(name, lat, lng, gent) {
+function seen(name, lines, gent) {
     name = tidy(name);
-    if (!name || calculateDistance(center.lat, center.lng, lat, lng) > reach) return;
+    if (!name || !lines.some(line => line.length && distanceToCenter(line) <= reach)) return;
     located.set(name, { gent: gent || (located.get(name) || {}).gent || false });
 }
 for (const segment of await getJson(SEGMENTS)) {
-    if (segment.geo_point_2d) seen(segment.straatnaam, segment.geo_point_2d.lat, segment.geo_point_2d.lon, true);
+    const shape = segment.geometry && segment.geometry.geometry;
+    if (shape) seen(segment.straatnaam, shape.type === 'MultiLineString' ? shape.coordinates : [shape.coordinates], true);
 }
-const query = `[out:json][timeout:120];way[highway][name](around:${reach},${center.lat},${center.lng});out tags center;`;
+const query = `[out:json][timeout:120];way[highway][name](around:${reach + 100},${center.lat},${center.lng});out tags geom;`;
 const osm = await getJson(OVERPASS, { method: 'POST', body: new URLSearchParams({ data: query }) });
 for (const way of osm.elements) {
-    if (way.center && !NO_STREET.has(way.tags.highway)) seen(way.tags.name, way.center.lat, way.center.lon, false);
+    if (way.geometry && !NO_STREET.has(way.tags.highway)) seen(way.tags.name, [way.geometry.map(point => [point.lon, point.lat])], false);
 }
 
 // --- De officiële schrijfwijze ---
