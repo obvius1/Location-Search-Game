@@ -10,10 +10,10 @@ let OPTIONAL_RULE_TEXTS = [];
 const ui = {
     screen: 'loading',      // 'wizard' of 'game'
     tab: 'cards',           // 'map', 'cards' of 'more'
-    sheet: null,            // { type: 'card', cardId, mode, copyId, wijk, three, position } of { type: 'coords' | 'tour' | 'found' | 'end' }
+    sheet: null,            // { type: 'card', cardId, mode, copyId, wijk, three, position } of { type: 'coords' | 'tour' }
     toast: null,
     undoable: false,
-    toastAction: null,      // tik op de melding opent iets: { card } of { open: 'found' }
+    toastAction: null,      // tik op de melding opent iets: { card }
     toastSticky: false,     // blijft staan tot je ze wegtikt (iets waar jullie op moeten antwoorden)
     legend: false,
     mapCtx: null,           // context op de grote kaart: { cardId, extra, title }
@@ -142,11 +142,10 @@ const UI = {
     refreshMapStatus() {
         if (mapVisible()) renderMapOverlay();
     },
-    /** De rode zones zijn opnieuw berekend: het percentage in de Flop en op de server bijwerken */
+    /** De rode zones zijn opnieuw berekend: het percentage in de Flop bijwerken */
     zonesUpdated() {
         const left = $('#pct-left');
         if (left) left.textContent = fmtPct(percentOpen(mergedExclusion, false));
-        if (Online.session) Online.reportProgress(percentOpen(mergedExclusion, false));
     }
 };
 
@@ -265,10 +264,7 @@ window.addEventListener('beforeunload', () => {
 });
 
 function showBikeOnMap() {
-    // Is het spel gedaan, dan staan beide fietsen op de kaart
-    const end = gameEnded();
-    setBikeMarker(Game.bike(), { visible: Game.showBike() || !!end, label: end ? 'Jullie fiets' : null });
-    setOpponentBikeMarker(end ? Online.view.opponent.bike : null, 'Fiets tegenstander');
+    setBikeMarker(Game.bike(), { visible: Game.showBike() });
 }
 
 /* ===== Weergave ===== */
@@ -303,8 +299,8 @@ function renderTabs() {
     tabs.hidden = ui.screen !== 'game';
     updateBadge();
     if (tabs.hidden) return;
-    const flopCount = gameEnded() ? 0 : Game.flop().length;   // na het einde valt er niets meer te vragen
-    // Online: wat op jullie wacht (een antwoord dat nog ingevuld moet worden, "fiets gevonden") gaat voor
+    const flopCount = Game.flop().length;
+    // Online: wat op jullie wacht (een antwoord dat nog ingevuld moet worden) gaat voor
     const asked = waitingCount();
     const badge = asked ? `<span class="count alert" aria-label="${asked} wacht op jullie">${asked}</span>` : flopCount ? `<span class="count">${flopCount}</span>` : '';
     tabs.innerHTML = [['map', 'Kaart'], ['cards', 'Flop'], ['more', 'Meer']].map(([key, label]) =>
@@ -344,11 +340,10 @@ function iconButton(attrs, icon, label, pressed = null) {
 function renderMapOverlay() {
     const overlay = $('#map-overlay');
     if (!mapVisible()) { overlay.innerHTML = ''; return; }
-    const end = gameEnded();
-    const showBike = Game.showBike() || !!end;
+    const showBike = Game.showBike();
     const ctxCard = ui.mapCtx && Game.card(ui.mapCtx.cardId);
     let zoneChip = '';
-    if (zoneRuleOn() && !end) {
+    if (zoneRuleOn()) {
         const pos = livePosition();
         if (!pos) zoneChip = `<div class="map-chip zone-chip">${liveTrackingEnabled ? 'Wacht op je GPS-positie' : 'Live locatie staat uit'}</div>`;
         else if (isPointExcluded(pos.lat, pos.lng)) zoneChip = '<div class="map-chip zone-chip bad">Uitgesloten zone · geen taken hier</div>';
@@ -362,7 +357,7 @@ function renderMapOverlay() {
         </div>
         <div class="map-tr">
             ${iconButton('data-open="coords"', ICONS.coords, 'Coördinaten')}
-            ${end ? '' : iconButton('id="toggle-bike"', showBike ? ICONS.bikeOn : ICONS.bikeOff, showBike ? 'Fiets verbergen' : 'Toon mijn fiets', showBike)}
+            ${iconButton('id="toggle-bike"', showBike ? ICONS.bikeOn : ICONS.bikeOff, showBike ? 'Fiets verbergen' : 'Toon mijn fiets', showBike)}
             ${ui.pin ? iconButton('id="clear-pin"', ICONS.pinOff, 'Pin wissen') : ''}
             ${iconButton('id="toggle-legend"', ICONS.info, 'Legende', ui.legend)}
         </div>
@@ -526,7 +521,7 @@ function cardSheetMain() {
     const back = s ? '' : '<button class="link" data-mode="">← Andere keuze</button>';
     const error = sh.error ? `<div class="note bad">${esc(sh.error)}</div>` : '';
 
-    // Online: het spel is gedaan of kan nog niet beginnen. De kaart is dan enkel om te lezen.
+    // Online: het spel kan nog niet beginnen. De kaart is dan enkel om te lezen.
     const wait = onlineWait();
     if (wait) {
         const summary = !s ? '' : s.by === 'us'
@@ -937,7 +932,7 @@ function renderOverlay() {
     if (ui.screen === 'wizard' && ui.wizard.step === 2) {
         html += wizardLocationSheet().replace('class="sheet"', `class="sheet${sheetEnter}"`);
     } else if (ui.sheet) {
-        const inner = { card: cardSheet, tour: tourSheet, found: foundSheet, end: endSheet, coords: coordsSheet }[ui.sheet.type]();
+        const inner = { card: cardSheet, tour: tourSheet, coords: coordsSheet }[ui.sheet.type]();
         if (ui.sheet.type === 'card' && !isDesktop() && canShowBigMap()) {
             html += `<button class="map-btn big-map-btn" id="ctx-big" aria-label="Groot op de kaart" title="Groot op de kaart"><svg viewBox="0 0 24 24" aria-hidden="true">${ICONS.expand}</svg></button>`;
         }
@@ -1278,7 +1273,7 @@ document.addEventListener('click', (event) => {
         ui.wizard.zoneLock = zoneRuleOn();
         // Een link waarmee je wou meedoen terwijl er nog een spel liep
         if (ui.invite) { ui.wizard.joinCode = ui.invite.key ? `${ui.invite.code}.${ui.invite.key}` : ui.invite.code; ui.invite = null; }
-        clearCardContext(); setPinMarker(null); setBikeMarker(null); setOpponentBikeMarker(null);
+        clearCardContext(); setPinMarker(null); setBikeMarker(null);
         updateExclusionZones();
         render(); fitToField();
         return;

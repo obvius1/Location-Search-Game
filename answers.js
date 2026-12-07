@@ -8,7 +8,7 @@ const POSITION_TYPES = ['distanceFromBike', 'positionNS', 'positionEW', 'sameNei
 const WIJK_FROM_POSITION = ['sameNeighborhood', 'theftCompare'];
 // Stijgt als app en server anders met elkaar gaan praten: zit mee in de vingerafdruk (deckSignature),
 // zodat een toestel met een oude app in de cache "Werk de app bij" krijgt
-const PROTOCOL = 2;
+const PROTOCOL = 3;
 
 const PHOTO_QUESTIONS = [
     [/links/i, 'naar links', 'links'],

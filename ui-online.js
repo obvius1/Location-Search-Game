@@ -5,15 +5,15 @@
 // gaan via de chat. Het enige verschil: de kaart verdwijnt bij beide teams uit de flop en bij beide
 // komt dezelfde volgende kaart. Wat een team invult als antwoord blijft bij dat team.
 //
-// Het einde: wie de fiets vindt, tikt "Fiets gevonden"; het andere team bevestigt. Daarna toont de
-// app de eindstand en beide fietsen op de kaart.
+// Er is geen einde in de app: dat een fiets gevonden is, zeggen de teams in de chat. De app toont de
+// fiets van de tegenstander nooit.
 
 /**
  * Kaarten die al uit de flop zijn met jullie als eerste (dat tikte de tegenstander), maar waarvan
  * hun antwoord hier nog ingevuld moet worden
  */
 function pendingAnswers() {
-    if (!Online.session || !Game.cm || gameEnded()) return [];
+    if (!Online.session || !Game.cm) return [];
     return Game.solved().filter(s => Game.needsAnswer(s));
 }
 
@@ -27,22 +27,17 @@ function onlineStatusSuffix() {
     return Online.outdated ? ' · werk de app bij' : Online.gone ? ' · niet op de server' : Online.offline ? ' · geen verbinding' : Online.failed ? ' · herlaad de app' : '';
 }
 
-/** Is het spel gedaan? Geeft { winner: 'us' | 'them', at } of null */
-function gameEnded() {
-    return (Online.session && Online.view && Online.view.ended) || null;
-}
-
 /** Speeltijd als u:mm */
 function fmtClock(ms) {
     const minutes = Math.max(0, Math.floor(ms / 60000));
     return `${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, '0')}`;
 }
 
-/** Hoe lang het spel loopt (of liep), in ms; null zolang niet beide fietsen verstopt zijn */
+/** Hoe lang het spel loopt, in ms; null zolang niet beide fietsen verstopt zijn */
 function playTime() {
     const view = Online.session ? Online.view : null;
     if (!view || !view.startedAt) return null;
-    return (view.ended ? view.ended.at : Online.now()) - view.startedAt;
+    return Online.now() - view.startedAt;
 }
 
 /** Op welke speeltijd een kaart opgelost werd */
@@ -51,15 +46,9 @@ function solvedClock(solved) {
     return view && view.startedAt && solved.at ? fmtClock(solved.at - view.startedAt) : '';
 }
 
-/** Wie meldde "fiets gevonden"? De melding van de tegenstander gaat voor: daar moeten jullie op antwoorden. */
-function foundSide() {
-    const found = Online.session && Online.view ? Online.view.found : null;
-    return !found ? null : found.them ? 'them' : found.us ? 'us' : null;
-}
-
-/** Wat op jullie wacht: antwoorden die nog ingevuld moeten worden en hun melding dat ze de fiets vonden */
+/** Wat op jullie wacht: antwoorden die nog ingevuld moeten worden */
 function waitingCount() {
-    return pendingAnswers().length + (foundSide() === 'them' ? 1 : 0);
+    return pendingAnswers().length;
 }
 
 /** Zelfde cijfer in de titel van het tabblad en op het icoon van de geïnstalleerde app */
@@ -91,9 +80,6 @@ function startOnline() {
         if (ui.screen !== 'game') return;
         renderHeader();
         if (!ui.sheet || isDesktop()) renderPanel();
-        // Het venster "fiets gevonden" toont of de tegenstander de app open heeft
-        const sh = ui.sheet;
-        if (sh && !sh.busy && sh.type === 'found') renderOverlay();
     };
     // De speelklok loopt door zonder dat er iets verandert
     setInterval(() => {
@@ -144,16 +130,12 @@ function onServerView(view, previous, own = null) {
     const flopBefore = inGame ? new Set(Game.flop().map(c => c.id)) : null;
     const solvedBefore = inGame ? new Map(Game.solved().map(s => [s.cardId, s])) : null;
     const zonesChanged = Game.applyView(view);
-    const session = Online.session;
 
     if (!inGame) {
-        session.seenDenied = Math.max(0, ...view.denied.map(d => d.v));
-        Online.save();
         Object.assign(ui, { screen: 'game', tab: 'cards', sheet: null, returnSheet: null, mapCtx: null, plan: null });
         clearCardContext();
         showBikeOnMap();
         updateExclusionZones();
-        if (view.ended) { showEnd(); return; }
         showToast(view.startedAt ? 'Spel gestart' : 'Fiets verstopt', false);
         render();
         $('#panel').scrollTop = 0;
@@ -161,13 +143,6 @@ function onServerView(view, previous, own = null) {
         return;
     }
 
-    // Net gedaan: de eindstand gaat voor op alles wat nog open stond
-    if (view.ended && !(previous && previous.ended)) {
-        hideToast();
-        showEnd();
-        if (zonesChanged) scheduleZoneUpdate();
-        return;
-    }
 
     // Wat is er nieuw sinds de vorige stand? { text, action, sticky, buzz }
     // `own` = deze stand volgt op een tik hier (zie cardAction): die kaart krijgt de melding van die tik.
@@ -201,29 +176,6 @@ function onServerView(view, previous, own = null) {
 
     if (previous && !previous.opponent.hidden && view.opponent.hidden) notes.push({ text: 'De tegenstander heeft zijn fiets verstopt · de klok loopt', buzz: true });
     else if (previous && !previous.opponent.joined && view.opponent.joined) notes.push({ text: 'De tegenstander doet mee' });
-
-    // Fiets gevonden: hun melding opent vanzelf (als er niets anders open staat), want daar wacht het hele spel op
-    const hadTheirs = !!(previous && previous.found && previous.found.them);
-    let foundOpened = false;
-    if (view.found.them && !hadTheirs) {
-        if (!ui.sheet) { ui.sheet = newFoundSheet(); foundOpened = true; vibrate([200, 100, 200]); }
-        else notes.push({ text: 'De tegenstander meldt: fiets gevonden', action: { open: 'found' }, sticky: true, buzz: true });
-    } else if (!view.found.them && hadTheirs) {
-        notes.push({ text: 'De tegenstander trok de melding in' });
-    }
-    const denied = view.denied.filter(d => d.v > (session.seenDenied || 0));
-    if (denied.length) {
-        if (previous) notes.push({ text: 'De tegenstander zegt: fiets niet gevonden', sticky: true, buzz: true });
-        session.seenDenied = Math.max(...view.denied.map(d => d.v));
-        Online.save();
-    }
-    // Het venster "fiets gevonden" volgt de stand: is de melding weg (ontkend of ingetrokken), dan gaat het dicht
-    const fs = ui.sheet && ui.sheet.type === 'found' && !foundOpened ? ui.sheet : null;
-    if (fs) {
-        const side = foundSide();
-        if (fs.side && !side) ui.sheet = null;
-        else if (fs.side !== side) { fs.side = side; fs.error = null; fs.confirming = false; }
-    }
 
     // Het open kaartvenster volgt de stand. Na een tik hier gaat het dicht (bij een nieuw stuk rood meteen
     // naar de kaart); loste het andere team de kaart op of zette het ze terug, dan toont het venster dat.
@@ -262,145 +214,24 @@ function onServerView(view, previous, own = null) {
     }
     if (toMap) fitToField();
     if (zonesChanged) scheduleZoneUpdate();
-    // Zoekgebied melden voor de eindstand (bij nieuwe zones doet UI.zonesUpdated dat, na het herberekenen)
-    else Online.reportProgress(percentOpen(mergedExclusion, false));
 }
 
 /** Gaat de melding met een actie nog ergens over? */
 function toastActionValid() {
     const action = ui.toastAction;
     if (!action) return true;
-    if (action.open === 'found') return foundSide() === 'them';
     if (action.card) return !!Game.card(action.card) && Game.needsAnswer(Game.solvedOf(action.card));
     return true;
 }
 
 /** Tik op een melding: open waar ze over gaat */
 function runToastAction(action) {
-    if (action.open === 'found') { openFound(); return; }
     if (action.card && Game.card(action.card)) {
         ui.tab = 'cards';
         openCard(action.card);
         render();
         fitAboveSheet();
     }
-}
-
-/* ===== Fiets gevonden en het einde van het spel ===== */
-
-function newFoundSheet() {
-    return { type: 'found', side: foundSide(), busy: false, error: null };
-}
-
-function openFound() {
-    if (ui.toastAction && ui.toastAction.open === 'found') hideToast();
-    ui.sheet = newFoundSheet();
-    ui.returnSheet = null;
-    render();
-}
-
-/** Drie toestanden: zij melden (jullie bevestigen), jullie meldden (wachten), of nog niets (melden) */
-function foundSheet() {
-    const sh = ui.sheet;
-    const view = Online.view;
-    const head = '<div class="sheet-head"><span class="phase">Fiets gevonden</span><button class="close" data-close aria-label="Sluiten">×</button></div>';
-    const error = sh.error ? `<div class="note bad">${esc(sh.error)}</div>` : '';
-    const off = sh.busy ? 'disabled' : '';
-    if (view.found.them) {
-        const distance = view.found.them.distance;
-        // Het einde kan niet teruggedraaid worden en dit venster opent vanzelf: daarom twee tikken,
-        // met de tweede op een andere plek dan de eerste
-        if (sh.confirming) {
-            return `${head}<h2 class="task">Zeker? Het spel is dan gedaan</h2>${error}
-                <p><strong>Beide teams zien dan elkaars fiets op de kaart.</strong></p>
-                <div class="pair"><button class="btn" id="found-back" ${off}>Terug</button><button class="btn btn-main" id="found-confirm" ${off}>Bevestig</button></div>`;
-        }
-        return `${head}<h2 class="task">De tegenstander meldt dat ze je fiets vonden</h2>${error}
-            <dl class="kv"><dt>Hun gsm</dt><dd>${distance === null ? 'positie onbekend' : `op ${formatMeters(distance)} van je fiets`}</dd></dl>
-            <div class="field"><span class="label">Staan ze bij je fiets?</span>
-            <div class="pair"><button class="btn btn-main" id="found-yes" ${off}>Ja · gevonden</button><button class="btn" id="found-deny" ${off}>Nee · ontken</button></div></div>`;
-    }
-    if (view.found.us) {
-        return `${head}<h2 class="task">Gemeld aan de tegenstander</h2>${error}
-            <div class="status-line">Wacht op hun bevestiging${presenceText()}</div>
-            <button class="btn btn-quiet" id="found-undo" ${off}>Toch niet gevonden</button>`;
-    }
-    const pos = livePosition();
-    return `${head}<h2 class="task">Vonden jullie de fiets van de tegenstander?</h2>${error}
-        <dl class="kv"><dt>Jullie positie</dt><dd class="mono">${pos ? fmtCoord(pos) : 'wordt opgehaald bij het melden'}</dd></dl>
-        <div class="pair"><button class="btn btn-main" id="found-claim" ${off}>${sh.busy ? 'Bezig…' : 'Ja · meld het'}</button><button class="btn" data-close>Annuleer</button></div>`;
-}
-
-/** Melden met de positie van deze gsm erbij: de tegenstander ziet dan hoe ver die van hun fiets staat */
-function claimFound() {
-    onlineAction(async () => {
-        let position = livePosition();
-        if (!position) {
-            try {
-                position = await Promise.race([getCurrentLocation(), new Promise((_, reject) => setTimeout(reject, 6000))]);
-            } catch { position = null; }   // zonder positie kan het ook: de tegenstander beslist
-        }
-        await Online.act('found', position ? { position: { lat: position.lat, lng: position.lng } } : {});
-    });
-}
-
-/** Het spel is gedaan: eindstand open en beide fietsen in beeld */
-function showEnd() {
-    Object.assign(ui, { tab: 'map', sheet: { type: 'end' }, returnSheet: null, mapCtx: null, plan: null, confirmReset: false });
-    clearCardContext();
-    showBikeOnMap();
-    render();
-    fitToBikes();
-    vibrate([120, 80, 120, 80, 300]);
-}
-
-function fitToBikes() {
-    const view = Online.view;
-    const sheet = $('.sheet');
-    fitToPoints([view.bike, view.opponent.bike].filter(Boolean), sheet && !isDesktop() ? sheet.offsetHeight : 0);
-}
-
-/** De cijfers van de eindstand, voor het venster en om door te sturen */
-function endStats() {
-    const view = Online.view;
-    const count = (by) => view.solved.filter(s => s.by === by).length;
-    const theirs = view.opponent.pct;
-    return {
-        won: view.ended.winner === 'us',
-        cards: [count('us'), count('them')],
-        left: [fmtPct(percentOpen(mergedExclusion, false)), Number.isFinite(theirs) ? fmtPct(theirs) : '?']
-    };
-}
-
-/** Eindstand als tekst voor de groepschat */
-function endSummary() {
-    const stats = endStats();
-    const minutes = Math.max(0, Math.floor(playTime() / 60000));
-    const time = minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} u ${String(minutes % 60).padStart(2, '0')}`;
-    return [
-        `Jet Lag Gent · spel ${Online.view.code}`,
-        `${stats.won ? 'Wij vonden hun fiets' : 'Zij vonden onze fiets'} na ${time}.`,
-        `Kaarten eerst: wij ${stats.cards[0]}, zij ${stats.cards[1]}`,
-        `Zoekgebied over: wij ${stats.left[0]}, zij ${stats.left[1]}`
-    ].join('\n');
-}
-
-function endSheet() {
-    const view = Online.view;
-    const { won, cards, left } = endStats();
-    const wijk = (bike) => { const hit = bike && getNeighborhoodAtLocation(bike.lat, bike.lng); return hit ? shortWijk(hit.name) : ''; };
-    return `<div class="sheet-head"><span class="phase">Spel gedaan</span><button class="close" data-close aria-label="Sluiten">×</button></div>
-        <h2 class="task">${won ? 'Jullie vonden hun fiets' : 'De tegenstander vond jullie fiets'}</h2>
-        <table class="end-table">
-            <thead><tr><th></th><th>Wij</th><th>Tegenstander</th></tr></thead>
-            <tbody>
-            <tr><th>Speeltijd</th><td colspan="2" class="mono">${fmtClock(playTime())}</td></tr>
-            <tr><th>Kaarten eerst</th><td>${cards[0]}</td><td>${cards[1]}</td></tr>
-            <tr><th>Zoekgebied over</th><td>${left[0]}</td><td>${left[1]}</td></tr>
-            <tr><th>Fiets stond in</th><td>${esc(wijk(view.bike))}</td><td>${esc(wijk(view.opponent.bike))}</td></tr>
-            </tbody></table>
-        <button class="link" id="end-share">Deel de eindstand</button>
-        <div class="pair"><button class="btn btn-main" id="end-map">Bekijk de kaart</button><button class="btn" id="end-new">Nieuw spel</button></div>`;
 }
 
 /* ===== Startscherm: spel maken of meedoen ===== */
@@ -512,35 +343,28 @@ function onlineFlopTop() {
         : '');
 }
 
-/** Zodra beide fietsen verstopt zijn: speeltijd, zoekgebied, kaarten per team, en het einde van het spel */
+/** Zodra beide fietsen verstopt zijn: speeltijd, zoekgebied en kaarten per team */
 function scoreBlock() {
     const view = Online.view;
     if (!view || !view.startedAt) return '';
     const count = (by) => view.solved.filter(s => s.by === by).length;
-    const end = view.ended;
-    const row = (cls, open, q, meta) => `<button class="row ${cls}" data-open="${open}"><div class="txt"><div class="q">${q}</div>${meta}</div>${ARROW}</button>`;
-    const finish = end ? row('asked', 'end', end.winner === 'us' ? 'Jullie vonden hun fiets' : 'De tegenstander vond jullie fiets', '<div class="meta">Eindstand</div>')
-        : view.found.them ? row('asked', 'found', 'De tegenstander meldt: fiets gevonden', '<div class="meta">Klopt dat?</div>')
-        : view.found.us ? row('', 'found', 'Fiets gevonden gemeld', `<div class="state">Wacht op de tegenstander${presenceText()}</div>`)
-        : '<button class="btn btn-quiet" data-open="found">Fiets gevonden</button>';
     return `<section class="block"><div class="score">
             <div><strong id="clock">${fmtClock(playTime())}</strong><span>speeltijd</span></div>
             <div><strong id="pct-left">${fmtPct(percentOpen(mergedExclusion, false))}</strong><span>nog mogelijk</span></div>
             <div><strong>${count('us')} – ${count('them')}</strong><span>kaarten wij – zij</span></div>
-        </div>${finish}</section>`;
+        </div></section>`;
 }
 
 function onlineMoreBlock() {
     const opp = Online.view ? Online.view.opponent : null;
     const server = Online.gone ? ['Spel niet meer op de server', 'no'] : Online.offline ? ['Geen verbinding', 'no'] : ['Verbonden', 'yes'];
-    const them = !opp ? '' : !opp.joined ? 'Doet nog niet mee' : (!opp.hidden ? 'Verstopt zijn fiets' : gameEnded() ? 'Spel gedaan' : 'Speelt mee') + presenceText();
+    const them = !opp ? '' : !opp.joined ? 'Doet nog niet mee' : (!opp.hidden ? 'Verstopt zijn fiets' : 'Speelt mee') + presenceText();
     return `<div class="pair"><button class="btn" data-share="team">Deel teamlink</button>${opp && !opp.joined ? '<button class="btn" data-share="game">Deel spelcode</button>' : ''}</div>
         <dl class="kv"><dt>Server</dt><dd class="${server[1]}">${server[0]}</dd>${them ? `<dt>Tegenstander</dt><dd>${them}</dd>` : ''}</dl>`;
 }
 
 /** Noodrem: de server werkt niet meer mee, dus dit toestel speelt verder zoals zonder internet */
 function onlineLeaveBlock() {
-    if (gameEnded()) return '';
     return ui.confirmLeave
         ? `<p><strong>Dit toestel volgt de server daarna niet meer: de flop loopt niet meer gelijk met de andere toestellen.</strong></p>
            <div class="pair"><button class="btn" id="leave-yes">Losmaken</button><button class="btn" id="leave-no">Annuleer</button></div>`
@@ -553,8 +377,7 @@ function onlineLeaveBlock() {
 function onlineWait() {
     if (!Online.session) return '';
     const opp = Online.view ? Online.view.opponent : null;
-    return gameEnded() ? 'Het spel is gedaan'
-        : Online.outdated ? 'Werk eerst de app bij'
+    return Online.outdated ? 'Werk eerst de app bij'
         : Online.gone ? 'Dit spel staat niet meer op de server'
         : opp && !opp.joined ? 'De tegenstander doet nog niet mee'
         : opp && !opp.hidden ? 'De tegenstander verstopt zijn fiets nog' : '';
@@ -615,28 +438,13 @@ async function cardAction(action, body, own) {
     if (ui.sheet === sh) renderOverlay();
 }
 
-/** Een actie vanuit het venster "fiets gevonden" naar de server; een weigering komt als melding in het venster */
-async function onlineAction(run) {
-    const sh = ui.sheet;
-    if (!sh || sh.busy) return;
-    sh.busy = true; sh.error = null;
-    renderOverlay();
-    try {
-        await run();
-    } catch (error) {
-        sh.error = error.message;
-    }
-    sh.busy = false;
-    if (ui.sheet === sh) renderOverlay();
-}
-
 /* ===== Rondleiding ===== */
 
 const TOUR_ONLINE = [
     ['Verstop je fiets, vind die van hen', `
         <p>Twee teams verstoppen elk een fiets binnen ${formatMeters(GAME_RADIUS)} rond de WEC. Wie als eerste de fiets van het andere team vindt, wint.</p>
         <p>De app houdt de flop gelijk voor beide teams. Vragen, antwoorden, foto's en coördinaten stuur je via WhatsApp of Messenger.</p>
-        <p>Gevonden? Tik <strong>Fiets gevonden</strong> bovenaan de Flop. Bevestigt het andere team, dan is het spel gedaan en zie je beide fietsen op de kaart.</p>`],
+        <p>Gevonden? Zeg het in de chat.</p>`],
     ['Eén spel, dezelfde kaarten', `
         <p>Eén team maakt het spel en deelt de <strong>spelcode</strong>. Teamgenoten doen mee met de <strong>teamlink</strong>.</p>
         <p>Er liggen altijd 4 kaarten per fase open, voor beide teams samen: de <strong>flop</strong>.</p>
@@ -691,32 +499,6 @@ document.addEventListener('click', (event) => {
         return;
     }
     if (t.dataset.share) { shareLink(t.dataset.share, t); return; }
-
-    // Fiets gevonden en eindstand
-    if (t.dataset.open === 'found') { openFound(); return; }
-    if (t.dataset.open === 'end') {
-        Object.assign(ui, { sheet: { type: 'end' }, returnSheet: null, mapCtx: null, plan: null });
-        clearCardContext();
-        render();
-        fitToBikes();
-        return;
-    }
-    if (t.id === 'end-share') { shareText(endSummary(), t); return; }
-    if (t.id === 'found-claim') { claimFound(); return; }
-    if (t.id === 'found-yes' || t.id === 'found-back') { ui.sheet.confirming = t.id === 'found-yes'; ui.sheet.error = null; renderOverlay(); return; }
-    if (t.id === 'found-undo' || t.id === 'found-confirm' || t.id === 'found-deny') {
-        const action = { 'found-undo': 'unfound', 'found-confirm': 'confirm', 'found-deny': 'deny' }[t.id];
-        onlineAction(() => Online.act(action));
-        return;
-    }
-    if (t.id === 'end-map') { ui.sheet = null; ui.tab = 'map'; render(); fitToBikes(); return; }
-    if (t.id === 'end-new') {
-        // Zelfde bevestiging als onder Meer: een nieuw spel wist de eindstand op dit toestel
-        Object.assign(ui, { sheet: null, tab: 'more', confirmReset: true });
-        render();
-        $('#panel').scrollTop = $('#panel').scrollHeight;
-        return;
-    }
 
     // Meer
     if (t.id === 'leave' || t.id === 'leave-no') { ui.confirmLeave = t.id === 'leave'; renderPanel(); return; }

@@ -13,7 +13,6 @@ let neighborhoodLayers = [];
 let exclusionLayers = [];
 let mergedExclusion = null;      // polygon-clipping MultiPolygon van alle uitgesloten zones (voor het %)
 let bikeMarker = null;           // eigen fiets
-let opponentBikeMarker = null;   // fiets van de tegenstander, pas zichtbaar als het spel gedaan is
 let pinMarker = null;            // nagekeken coördinaten
 let liveMarker = null;
 let liveAccuracyCircle = null;
@@ -166,24 +165,6 @@ function setBikeMarker(location, { visible, draggable = false, onDrag = null, la
 }
 
 const BIKE_LABEL = { permanent: true, direction: 'top', offset: [0, -40], className: 'bike-label' };
-
-/**
- * Toon (of wis) de fiets van de tegenstander
- */
-function setOpponentBikeMarker(location, label) {
-    if (opponentBikeMarker) { map.removeLayer(opponentBikeMarker); opponentBikeMarker = null; }
-    if (!location) return;
-    opponentBikeMarker = L.marker([location.lat, location.lng], { icon: MARKER_ICON('orange') }).addTo(map).bindTooltip(label, BIKE_LABEL);
-}
-
-/**
- * Zoom zodat alle gegeven punten in beeld zijn (boven een eventueel onderblad)
- */
-function fitToPoints(points, bottomPadding = 0) {
-    if (!map || !points.length) return;
-    map.invalidateSize();
-    map.fitBounds(L.latLngBounds(points.map(p => [p.lat, p.lng])), { paddingTopLeft: [48, 72], paddingBottomRight: [48, 24 + bottomPadding], animate: false, maxZoom: 16 });
-}
 
 /**
  * Zet (of wis) een pin op nagekeken coördinaten

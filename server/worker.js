@@ -15,7 +15,7 @@
 // dan krijgen beide teams elkaars fiets te zien.
 
 import { DurableObject } from 'cloudflare:workers';
-import { Answers, CardManager, calculateDistance, getNeighborhoodAtLocation, isWithinGameZone } from './engine.generated.js';
+import { Answers, CardManager, getNeighborhoodAtLocation, isWithinGameZone } from './engine.generated.js';
 
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';   // zonder 0/O en 1/I: makkelijk over te typen
 const CODE_PATTERN = /^[A-Z0-9]{6}(-Z)?$/;
@@ -77,8 +77,7 @@ async function api(request, env, url) {
     const code = String(parts[2] || '').toUpperCase();
     const action = parts[3];
     const actions = {
-        state: 'GET', join: 'POST', leave: 'POST', bike: 'POST', solve: 'POST', reopen: 'POST',
-        found: 'POST', unfound: 'POST', confirm: 'POST', deny: 'POST', progress: 'POST'
+        state: 'GET', join: 'POST', leave: 'POST', bike: 'POST', solve: 'POST', reopen: 'POST'
     };
     if (!CODE_PATTERN.test(code)) return json(404, { error: 'Dit spel bestaat niet.' });
     if (actions[action] !== request.method) return json(404, { error: 'Onbekend adres.' });
@@ -91,7 +90,7 @@ const ok = (body) => ({ status: 200, body });
 const fail = (status, error) => ({ status, body: { error } });
 
 const newTeam = () => ({
-    key: randomText(KEY_LENGTH), bike: null, checklist: null, pct: null,
+    key: randomText(KEY_LENGTH), bike: null, checklist: null,
     answers: {}     // kaartnummer -> het antwoord dat dit team invulde (enkel voor dit team)
 });
 
@@ -123,10 +122,7 @@ export class GameRoom extends DurableObject {
                 solved: {},     // kaartnummer in het deck -> { by, at, copy }: gedeeld door beide teams
                 order: [],      // opgeloste kaarten in volgorde: daaruit volgt de flop
                 played: false,  // er werd ooit een kaart opgelost: de fietsen liggen vast
-                startedAt: null,        // beide fietsen verstopt: de klok loopt
-                found: [null, null],    // per team: "wij vonden jullie fiets" ({ at, position }), wacht op bevestiging
-                denied: [],             // ontkende vondsten: { by, v }
-                ended: null             // { winner, at }
+                startedAt: null         // beide fietsen verstopt: de klok loopt
             };
             await this.ctx.storage.put('game', game);
             await this.ctx.storage.setAlarm(Date.now() + GAME_TTL_MS);
@@ -155,7 +151,6 @@ export class GameRoom extends DurableObject {
                 if (ticket && game.teams[1].ticket === ticket) return ok({ code: game.code, key: game.teams[1].key, team: 1 });
                 return fail(409, 'Dit spel heeft al twee teams. Vraag je teamgenoot de teamlink.');
             }
-            if (game.ended) return fail(409, 'Het spel is gedaan.');
             game.teams[1] = { ...newTeam(), ticket };
             await this.save(game);
             return ok({ code: game.code, key: game.teams[1].key, team: 1 });
@@ -168,24 +163,10 @@ export class GameRoom extends DurableObject {
         const entry = Number.isInteger(index) ? game.solved[index] : undefined;
         this.seen[team] = now;
 
-        // Na het einde verandert er niets meer aan het spel zelf
-        if (game.ended && !['state', 'progress'].includes(action)) return fail(409, 'Het spel is gedaan.');
-
         switch (action) {
             case 'state':
                 // Niets veranderd: enkel het versienummer, en of de tegenstander de app open heeft
                 return ok(v === game.v ? { v, seen: this.seenAgo(other, now) } : this.view(game, team));
-
-            case 'progress': {
-                // Hoeveel van het speelveld dit team nog over heeft. Enkel voor de eindstand: tijdens
-                // het spel krijgt de tegenstander dit niet te zien.
-                const pct = body.pct;
-                if (!Number.isFinite(pct) || pct < 0 || pct > 100) return fail(400, 'Ongeldige gegevens.');
-                game.teams[team].pct = Math.round(pct * 10) / 10;
-                if (game.ended) await this.save(game);                 // de eindstand van de tegenstander werkt bij
-                else await this.ctx.storage.put('game', game);
-                return ok({ v: game.v });
-            }
 
             case 'leave': {
                 // Per vergissing meegedaan als het tweede team (bv. een teamgenoot van het eerste team die
@@ -251,41 +232,6 @@ export class GameRoom extends DurableObject {
                 return ok(this.view(game, team));
             }
 
-            case 'found': {
-                if (!game.startedAt) return fail(409, 'Het spel is nog niet gestart.');
-                // Nog eens tikken (het antwoord van de server ging verloren onderweg): gewoon de stand terug
-                if (game.found[team]) return ok(this.view(game, team));
-                const pos = body.position;
-                const position = pos && Number.isFinite(pos.lat) && Number.isFinite(pos.lng) && Math.abs(pos.lat) <= 90 && Math.abs(pos.lng) <= 180
-                    ? { lat: pos.lat, lng: pos.lng } : null;
-                game.found[team] = { at: now, position };
-                await this.save(game);
-                return ok(this.view(game, team));
-            }
-
-            case 'unfound': {
-                if (!game.found[team]) return fail(409, 'Deze melding loopt niet meer.');
-                game.found[team] = null;
-                await this.save(game);
-                return ok(this.view(game, team));
-            }
-
-            case 'deny': {
-                if (!game.found[other]) return fail(409, 'Deze melding loopt niet meer.');
-                game.found[other] = null;
-                game.denied = [...game.denied.slice(-9), { by: other, v: game.v + 1 }];
-                await this.save(game);
-                return ok(this.view(game, team));
-            }
-
-            case 'confirm': {
-                // Het team van de fiets bevestigt: het andere team wint en het spel is gedaan
-                if (!game.found[other]) return fail(409, 'Deze melding loopt niet meer.');
-                game.ended = { winner: other, at: now };
-                game.found = [null, null];
-                await this.save(game);
-                return ok(this.view(game, team));
-            }
         }
         return fail(404, 'Onbekend adres.');
     }
@@ -380,28 +326,18 @@ export class GameRoom extends DurableObject {
             return item;
         });
 
-        // "Fiets gevonden": van de tegenstander enkel hoe ver hun gsm van jullie eigen fiets staat
+        // Van de tegenstander enkel of hij meedoet, zijn fiets verstopt heeft en de app open heeft. Dat een
+        // fiets gevonden is, zeggen de teams in de chat: de server kent geen einde en toont nooit een fiets.
         const now = Date.now();
-        const theirs = game.found[other];
-        const found = {
-            us: game.found[team] ? { at: game.found[team].at } : null,
-            them: theirs ? {
-                at: theirs.at,
-                distance: theirs.position && me.bike ? Math.round(calculateDistance(theirs.position.lat, theirs.position.lng, me.bike.lat, me.bike.lng)) : null
-            } : null
-        };
         const opponent = { joined: !!them, hidden: !!(them && them.bike), seen: this.seenAgo(other, now) };
-        if (game.ended) Object.assign(opponent, { bike: them.bike, pct: them.pct });
 
         return {
             v: game.v, code: game.code, zoneLock: game.zoneLock, team,
             sig: Answers.deckSignature(deck),   // de app kijkt na of ze dezelfde kaarten heeft
             key: me.key,
-            bike: me.bike, checklist: me.checklist, pct: me.pct,
+            bike: me.bike, checklist: me.checklist,
             now, startedAt: game.startedAt,
-            opponent, solved, found,
-            ended: game.ended ? { winner: game.ended.winner === team ? 'us' : 'them', at: game.ended.at } : null,
-            denied: game.denied.filter(d => d.by === team).map(d => ({ v: d.v }))
+            opponent, solved
         };
     }
 

@@ -8,7 +8,7 @@
 const ONLINE_KEY = 'onlineSession';
 const SERVER_SEEN_KEY = 'serverSeen';
 const POLL_IDLE_MS = 6000;
-const POLL_BUSY_MS = 3000;      // het spel is nog niet gestart, of er loopt een melding "fiets gevonden"
+const POLL_BUSY_MS = 3000;      // het spel is nog niet gestart
 // Gebeurt er lang niets (een vergeten tabblad), dan veel trager: elke keer ophalen houdt het spel op de
 // server ongeveer 10 seconden wakker, en die rekentijd is op het gratis abonnement beperkt per dag.
 const QUIET_AFTER_MS = 10 * 60 * 1000;
@@ -29,7 +29,7 @@ class OnlineError extends Error {
 
 const Online = {
     available: false,   // staat er een spelserver achter dit adres?
-    session: null,      // { code, key, team, seenDenied, sentPct }
+    session: null,      // { code, key, team }
     view: null,         // laatste stand van de server (zie view() in server/worker.js)
     offline: false,     // de laatste poging om de stand op te halen mislukte
     gone: false,        // de server kent dit spel of deze sleutel niet meer
@@ -38,7 +38,6 @@ const Online = {
     fresh: true,        // net geladen: de eerste keer de volledige stand ophalen, ook als de versie al bekend is
     clock: 0,           // klok van de server min de klok van dit toestel (ms), voor de speeltijd
     oppActive: null,    // heeft de tegenstander de app open? null = onbekend
-    reporting: false,
     lastActive: Date.now(),   // laatste wijziging in het spel of tik op dit toestel
     onView: null,       // (view, vorige, own) => {} bij elke nieuwe stand; own = wat act() meekreeg
     onStatus: null,     // () => {} als offline/gone/failed/oppActive verandert
@@ -139,7 +138,7 @@ const Online = {
     },
 
     enter(result) {
-        this.session = { code: result.code, key: result.key, team: result.team, seenDenied: 0 };
+        this.session = { code: result.code, key: result.key, team: result.team };
         this.view = null;
         this.offline = false;
         this.gone = false;
@@ -252,7 +251,7 @@ const Online = {
     },
 
     /**
-     * Een actie van dit team (bike, solve, reopen, found, unfound, confirm, deny).
+     * Een actie van dit team (bike, solve, reopen).
      * Gooit een OnlineError bij een weigering.
      * @param own - gaat mee naar onView, zodat het scherm weet dat deze stand het gevolg is van een tik hier
      */
@@ -283,26 +282,8 @@ const Online = {
         if (quiet > SLEEP_AFTER_MS) return POLL_SLEEP_MS;
         if (quiet > QUIET_AFTER_MS) return POLL_QUIET_MS;
         const view = this.view;
-        if (view && view.ended) return POLL_QUIET_MS;   // enkel nog de eindstand van de tegenstander kan bijwerken
-        const busy = !view || !view.bike || !view.opponent.hidden || view.found.us || view.found.them;
+        const busy = !view || !view.bike || !view.opponent.hidden;
         return busy ? POLL_BUSY_MS : POLL_IDLE_MS;
-    },
-
-    /**
-     * Meld hoeveel van het speelveld jullie nog over hebben. De tegenstander ziet dat pas in de
-     * eindstand. Mislukt het, dan gaat het mee met de volgende wijziging.
-     */
-    async reportProgress(pct) {
-        const session = this.session;
-        if (!session || !this.view || !this.view.startedAt || this.gone || this.outdated || this.reporting || !Number.isFinite(pct)) return;
-        const value = Math.round(pct * 10) / 10;
-        if (session.sentPct === value) return;
-        this.reporting = true;
-        try {
-            await this.request('POST', `/games/${session.code}/progress`, { pct: value });
-            if (this.session === session) { session.sentPct = value; this.save(); }
-        } catch { /* geen bereik: later opnieuw */ }
-        this.reporting = false;
     },
 
     /** Iemand gebruikt de app: weer vlot ophalen */
