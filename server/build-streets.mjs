@@ -4,9 +4,12 @@
 //
 // - De schrijfwijze komt uit het adressenregister van Vlaanderen (Basisregisters), per gemeente.
 // - Waar een straat ligt, komt uit de wegsegmenten van Stad Gent en uit OpenStreetMap: een straat telt mee
-//   als haar tracé ergens binnen het speelveld komt. Hun schrijfwijze wordt niet overgenomen: "Coupure Links"
-//   op OpenStreetMap heet officieel "Coupure". Wat daar een naam heeft maar geen officiële straat is
-//   (bruggen, parken, perrons, paadjes), valt zo vanzelf weg.
+//   als haar tracé ergens binnen het speelveld komt. Hun schrijfwijze wordt niet overgenomen (OpenStreetMap
+//   heeft tikfouten als "Rooigemoaan"). Wat daar een naam heeft maar geen officiële straat is (bruggen,
+//   parken, perrons, paadjes), valt zo vanzelf weg.
+// - Eén uitzondering, in ON_SIGNS: waar de borden en de kaarten iets anders tonen dan het register, telt
+//   wat de teams kunnen zien. Het script toont onderaan welke officiële namen niet zo op de kaart staan
+//   (--all), zodat een nieuw geval opvalt.
 
 import { writeFileSync } from 'node:fs';
 import { GAME_RADIUS, LOCATIONS, calculateDistance } from './engine.generated.js';
@@ -17,6 +20,10 @@ const REGISTER = 'https://api.basisregisters.vlaanderen.be/v2/straatnamen';
 const SEGMENTS = 'https://data.stad.gent/api/explore/v2.1/catalog/datasets/wegsegmenten-gent/exports/json?select=straatnaam,geometry';
 const OVERPASS = 'https://overpass-api.de/api/interpreter';
 const NO_STREET = new Set(['platform', 'proposed', 'construction']);    // OpenStreetMap: perrons en wat nog niet bestaat
+// De Coupure is officieel één straat (oneven huisnummers op de linkeroever, even op de rechter), maar op de
+// borden en op elke kaart staat de oever erbij. Wie de fiets verstopt leest het bord, wie zoekt kijkt op de
+// kaart: die naam telt, anders komen de teams op een ander aantal tekens uit.
+const ON_SIGNS = { 'Coupure': ['Coupure Links', 'Coupure Rechts'] };
 
 const center = LOCATIONS.center;
 const reach = GAME_RADIUS + EDGE;
@@ -56,11 +63,13 @@ function distanceToCenter(line) {
     return best;
 }
 
-const located = new Map();      // naam -> { gent: komt uit de wegsegmenten van Gent }
-function seen(name, lines, gent) {
+const located = new Map();      // naam -> { gent: komt uit de wegsegmenten van Gent, kinds: soorten weg op OpenStreetMap }
+function seen(name, lines, gent, kind) {
     name = tidy(name);
     if (!name || !lines.some(line => line.length && distanceToCenter(line) <= reach)) return;
-    located.set(name, { gent: gent || (located.get(name) || {}).gent || false });
+    const where = located.get(name) || { gent: false, kinds: new Set() };
+    if (gent) where.gent = true; else where.kinds.add(kind);
+    located.set(name, where);
 }
 for (const segment of await getJson(SEGMENTS)) {
     const shape = segment.geometry && segment.geometry.geometry;
@@ -69,7 +78,7 @@ for (const segment of await getJson(SEGMENTS)) {
 const query = `[out:json][timeout:120];way[highway][name](around:${reach + 100},${center.lat},${center.lng});out tags geom;`;
 const osm = await getJson(OVERPASS, { method: 'POST', body: new URLSearchParams({ data: query }) });
 for (const way of osm.elements) {
-    if (way.geometry && !NO_STREET.has(way.tags.highway)) seen(way.tags.name, [way.geometry.map(point => [point.lon, point.lat])], false);
+    if (way.geometry && !NO_STREET.has(way.tags.highway)) seen(way.tags.name, [way.geometry.map(point => [point.lon, point.lat])], false, way.tags.highway);
 }
 
 // --- De officiële schrijfwijze ---
@@ -100,8 +109,16 @@ for (const [name, where] of [...located].sort(([a], [b]) => (a < b ? -1 : 1))) {
     if (!chosen.has(key) || (hit.town === 'Gent' && chosen.get(key).town !== 'Gent')) chosen.set(key, hit);
 }
 
+const names = new Set([...chosen.values()].map(hit => hit.name));
+for (const [official, signs] of Object.entries(ON_SIGNS)) {
+    if (!names.delete(official)) throw new Error(`ON_SIGNS: "${official}" staat niet (meer) in de lijst`);
+    for (const sign of signs) {
+        if (!located.has(sign)) throw new Error(`ON_SIGNS: "${sign}" staat niet (meer) op de kaart in het speelveld`);
+        names.add(sign);
+    }
+}
 const order = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
-const streets = [...new Set([...chosen.values()].map(hit => hit.name))].sort((a, b) => order(norm(a), norm(b)) || order(a, b));
+const streets = [...names].sort((a, b) => order(norm(a), norm(b)) || order(a, b));
 const source = `Straatnamen: Basisregisters Vlaanderen (Digitaal Vlaanderen), stand ${new Date().toISOString().slice(0, 10)}. Ligging: Wegsegmenten Stad Gent en OpenStreetMap.`;
 // Eén naam per regel: zo toont een diff welke straten erbij kwamen of wegvielen
 const output = `{"source":${JSON.stringify(source)},\n"streets":[\n${streets.map(name => JSON.stringify(name)).join(',\n')}\n]}\n`;
@@ -109,4 +126,11 @@ writeFileSync(new URL('../data/streets.json', import.meta.url), output);
 
 const perTown = TOWNS.map(town => `${town} ${[...chosen.values()].filter(hit => hit.town === town).length}`).join(', ');
 console.log(`data/streets.json: ${streets.length} straatnamen (${perTown}), ${Math.round(output.length / 1024)} kB`);
-console.log(`${leftOut.length} namen in het veld zijn geen officiële straat en staan er niet in${process.argv.includes('--all') ? ':\n  ' + leftOut.join('\n  ') : ' (toon ze met --all)'}`);
+// Controle: officiële namen die OpenStreetMap niet (zo) kent. Meestal parken en paadjes zonder naam op de
+// kaart; staat er een gewone straat tussen, dan toont de kaart misschien een andere naam (zie ON_SIGNS).
+const onMap = new Set([...located].filter(([, where]) => where.kinds.size).flatMap(([name]) => [norm(name), loose(name)]));
+const notOnMap = streets.filter(name => !onMap.has(norm(name)) && !onMap.has(loose(name)));
+const all = process.argv.includes('--all');
+const list = (items) => (all ? ':\n  ' + items.join('\n  ') : ' (toon ze met --all)');
+console.log(`${notOnMap.length} officiële namen staan niet zo op OpenStreetMap${list(notOnMap)}`);
+console.log(`${leftOut.length} namen in het veld zijn geen officiële straat en staan er niet in${list(leftOut.map(name => `${name}  [${[...located.get(name).kinds].join(', ') || 'enkel Stad Gent'}]`))}`);
