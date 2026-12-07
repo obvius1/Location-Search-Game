@@ -20,7 +20,7 @@ Er speelt op dit moment niemand een spel. Oude opgeslagen spellen hoeven niet co
 ## Spelverloop
 
 ### Speelveld
-- Cirkel van 3,5 km rond de WEC. `GAME_RADIUS` in geoUtils.js is de enige bron: zones, kaart en teksten (`.game-radius-km`) volgen automatisch. Het middelpunt is `LOCATIONS.center` in geo-data.json.
+- Cirkel van 3,5 km rond de WEC. `GAME_RADIUS` in geoUtils.js is de enige bron: zones, kaart en teksten (`.game-radius-km`) volgen automatisch. Het middelpunt is `LOCATIONS.center` in geo-data.json. Enkel de lijst met straatnamen volgt niet vanzelf: draai `npm run streets` als het speelveld verandert.
 - Alleen locaties binnen het speelveld zijn geldig.
 
 ### Flow
@@ -28,7 +28,7 @@ Er speelt op dit moment niemand een spel. Oude opgeslagen spellen hoeven niet co
 1. Beide teams kiezen DEZELFDE spelcode (seed) -> dezelfde kaarten in dezelfde volgorde
 2. Wizard stap 1: spelcode + optionele regel (zoneLockEnabled), vast tijdens het spel
 3. Wizard stap 2: fiets op de kaart zetten (GPS of tikken, versleepbare pin, moet binnen het speelveld)
-4. Wizard stap 3: 6 foto's afvinken + notities (straatnaam, eenrichting Ja/Nee, boom Ja/Nee)
+4. Wizard stap 3: 6 foto's afvinken + notities (straatnaam met voorstellen terwijl je typt, eenrichting Ja/Nee, boom Ja/Nee)
 5. Beide teams zien dezelfde flop: 4 kaarten per fase
 6. Wie een taak eerst doet, stelt de vraag. In de app duid je per kaart aan: "Wij" of "De tegenstander"
    - Wij: je vult het antwoord van de tegenstander in -> uitgesloten zone op de kaart
@@ -113,11 +113,13 @@ gent-location-game/
     ├── cards.json      # hiderChecklist + kaarten (3 fases)
     ├── geo-data.json   # POI's, R40, Leie-Schelde, spoorlijn, ...
     ├── rules.json      # Vaste regels + optionele regels (key = gameRules-sleutel)
+    ├── streets.json    # Officiële straatnamen in het speelveld (gemaakt door server/build-streets.mjs)
     └── stadswijken-gent.geojson
 server/                 # Niet als statisch bestand geserveerd (.assetsignore)
 ├── worker.js           # Cloudflare Worker: /api/* + Durable Object GameRoom (één per spel)
 ├── build.mjs           # Maakt engine.generated.js: geoUtils + cards + answers + data als één module
 ├── test-engine.mjs     # npm test: deck en antwoorden, zonder server
+├── build-streets.mjs   # npm run streets: maakt data/streets.json uit het adressenregister, Stad Gent en OpenStreetMap
 ├── test-answers.mjs    # Enkel voor de tests: het antwoord dat een team in de chat zou geven, berekend uit zijn fiets
 └── test-api.mjs        # npm run test:api: volledig spel met twee teams tegen de lokale server (zelfde flop + lektest)
 wrangler.jsonc, package.json, .assetsignore   # Cloudflare: Worker + statische bestanden uit de repo-root
@@ -156,6 +158,8 @@ Laadvolgorde in index.html: leaflet, polygon-clipping, version, storage, geoUtil
 - Alles wat je in het kaartvenster invult staat in `ui.sheet` (ook de coördinaten/wijken van de tegenstander: `oppPos`, `hideWijk`, `hideThree`), want online wordt het venster opnieuw getekend als de stand verandert. `syncSheetMode()` zet een open venster gelijk met de stand (kaart intussen opgelost of teruggezet)
 - "Gebruik mijn GPS" onder het positieveld (`sheetGps`): vult de positie in, ook als de live locatie uit staat
 - De positie bij een vraag (`openCard`): wat al bij het antwoord staat, anders wat je voor die kaart doorstuurde (`sentPositions()`: onthouden per kaart op dit toestel bij Kopieer, GPS of zelf intikken), en enkel als de kaart nog in de flop ligt de positie van de gsm nu. Ligt de kaart er al uit, dan blijft het veld leeg: het antwoord van de tegenstander gaat over de plek van toen, en de plek van nu zou stil een foute zone geven
+- Straatnaam in wizardstap 3 (`#wiz-straat`): een gewoon tekstveld met voorstellen eronder (`streetMatches`, hoogstens `STREET_ROWS`) uit data/streets.json. Zoeken zonder hoofdletters, accenten en koppeltekens (`streetKey`); eerst namen die zo beginnen, dan een woord dat zo begint, dan de rest. Een naam die er niet bij staat mag ook, en laadt de lijst niet (`loadStreets` wacht nergens op), dan werkt het veld gewoon. Het paneel wordt niet opnieuw getekend terwijl je typt: `showStreets()` vult enkel `#straat-list`. Op een gsm schuift het veld bij focus naar boven (`.pad.typing` geeft ruimte onderaan) zodat de voorstellen boven het toetsenbord passen; de lijst verdwijnt 200 ms na het verlaten van het veld, zodat een tik op een voorstel nog aankomt. Desktop: pijltjes, Enter, Escape
+- De lijst bevat de officiële schrijfwijze uit het adressenregister (Basisregisters Vlaanderen). Die wijkt soms af van de straatnaamborden en van OpenStreetMap: de "Coupure Links" heet officieel "Coupure". De kaart vraagt de officiële naam, dus zo hoort het
 - "Groot op de kaart" houdt de context vast op de Kaart-tab (chip met ×)
 - Coördinaten-onderblad: eigen positie kopiëren, geplakte coördinaten nakijken (in het veld, afstand tot fiets en jou, uitgesloten zone, pin op de kaart)
 - Toast bovenaan onder de kopbalk, 4,5 s, tik om te sluiten, "Ongedaan maken", balkje dat aftelt
@@ -209,6 +213,7 @@ Pure functies zonder opslag of scherm: `hide(card, bike, checklist)`, `position`
 
 ### Lokaal draaien en uitrollen
 - `npm run dev` (wrangler dev, poort 8787; in `.claude/launch.json` als "server"). Let op: wrangler dev leest de lijst van statische bestanden bij de start. Na het wijzigen of toevoegen van een app-bestand de server herstarten, anders krijgt de browser het oude bestand (zelfde ETag).
+- `npm run streets` maakt data/streets.json opnieuw (haalt de drie bronnen op, duurt een halve minuut). Nodig als `GAME_RADIUS` of het centrum verandert.
 - `npm run deploy` rolt app + server uit. Niet doen met gewijzigde kaarten terwijl er een spel loopt.
 - Twee teams in één browser delen localStorage: simuleer het tweede team met rechtstreekse `fetch`-aanroepen of gebruik test-api.mjs.
 

@@ -5,6 +5,7 @@
   "description": "Jet Lag Gent: de app (statische bestanden) en de spelserver (Cloudflare Worker)",
   "scripts": {
     "build": "node server/build.mjs",
+    "streets": "node server/build.mjs && node server/build-streets.mjs",
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
     "test": "node server/build.mjs && node server/test-engine.mjs",

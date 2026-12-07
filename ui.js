@@ -236,6 +236,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     initializeMap();
+    loadStreets();
     if (Game.restore()) {
         ui.screen = 'game';
         ui.tab = 'map';
@@ -837,7 +838,10 @@ function renderWizard() {
         <section class="block"><h2 class="head">Foto's<span class="n">${done}/${photoItems.length}</span></h2><div>
             ${photoItems.map((item, i) => `<label class="check"><input type="checkbox" data-photo="${i}" ${w.photos[i] ? 'checked' : ''}>${esc(item)}</label>`).join('')}</div></section>
         <section class="block"><h2 class="head">Notities</h2>
-            <div class="field"><label for="wiz-straat">Straatnaam (volledige officiële naam)</label><input class="input" id="wiz-straat" value="${esc(w.notes.straat)}"><span class="why" id="wiz-straat-n">${w.notes.straat.length} tekens</span></div>
+            <div class="field" id="straat-field"><label for="wiz-straat">Straatnaam (volledige officiële naam)</label>
+                <input class="input" id="wiz-straat" value="${esc(w.notes.straat)}" autocomplete="off" autocorrect="off" autocapitalize="words" spellcheck="false" enterkeyhint="done" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="straat-list">
+                <div class="suggest" id="straat-list" role="listbox" aria-label="Straatnamen" hidden></div>
+                <span class="why" id="wiz-straat-n">${w.notes.straat.length} tekens</span></div>
             <div class="field"><span class="label" id="note-eenrichting">Eenrichtingsstraat?</span><div class="seg" data-note="eenrichting" role="group" aria-labelledby="note-eenrichting">${['Ja', 'Nee'].map(v => `<button aria-pressed="${w.notes.eenrichting === v}">${v}</button>`).join('')}</div></div>
             <div class="field"><span class="label" id="note-boom">Boom (min. 2 m hoog) binnen 5 m?</span><div class="seg" data-note="boom" role="group" aria-labelledby="note-boom">${['Ja', 'Nee'].map(v => `<button aria-pressed="${w.notes.boom === v}">${v}</button>`).join('')}</div></div>
         </section>
@@ -1308,6 +1312,7 @@ document.addEventListener('click', (event) => {
         return;
     }
     if (t.id === 'wiz-start' && !t.disabled) { startGame(); return; }
+    if (t.dataset.street !== undefined) { pickStreet(streetRows[t.dataset.street]); return; }
     const seg = t.closest('[data-note]');
     if (seg) { ui.wizard.notes[seg.dataset.note] = t.textContent; renderPanel(); return; }
 });
@@ -1341,7 +1346,7 @@ document.addEventListener('input', (event) => {
         fitAboveSheet();
         return;
     }
-    if (t.id === 'wiz-straat') { ui.wizard.notes.straat = t.value; $('#wiz-straat-n').textContent = `${t.value.length} tekens`; refreshStartButton(); return; }
+    if (t.id === 'wiz-straat') { setStreet(t.value); showStreets(); return; }
     if (t.dataset.photo !== undefined) { ui.wizard.photos[t.dataset.photo] = t.checked; renderPanel(); return; }
     if (t.id === 'zone-rule' && ui.screen === 'wizard') {
         ui.wizard.zoneLock = t.checked;
@@ -1374,8 +1379,135 @@ function refreshStartButton() {
     btn.textContent = ready ? 'Start het spel' : done < total ? `Nog ${total - done} foto${total - done === 1 ? '' : "'s"}` : 'Vul de notities in';
 }
 
+/* ===== Straatnamen ===== */
+
+/*
+ * De officiële straatnamen in het speelveld (data/streets.json) als hulp bij het typen in stap 3.
+ * Het blijft een gewoon tekstveld: een naam die er niet bij staat mag ook, en zonder lijst werkt het even goed.
+ */
+const STREET_ROWS = 4;      // zoveel passen er op een kleine gsm tussen het veld en het toetsenbord
+let streets = [];           // [{ name, key }]
+let streetRows = [];        // de voorstellen die nu onder het veld staan
+let streetActive = -1;      // aangeduid met de pijltjestoetsen
+let streetTimer = null;
+
+/** Zonder hoofdletters, accenten en koppeltekens, teken per teken: de sleutel blijft even lang als de naam */
+function streetKey(text) {
+    return Array.from(String(text).normalize('NFC'), ch =>
+        ch === '-' ? ' ' : ch === '’' || ch === '‘' ? "'" : [...ch.normalize('NFD')][0].toLowerCase()).join('');
+}
+
+async function loadStreets() {
+    try {
+        const data = await (await fetch('./data/streets.json')).json();
+        streets = data.streets.map(name => ({ name, key: streetKey(name) }));
+        showStreets();      // wie al aan het typen was, krijgt nu voorstellen
+    } catch { /* zonder lijst is het een gewoon tekstveld */ }
+}
+
+/** Eerst de namen die zo beginnen, dan die met een woord dat zo begint, dan de rest */
+function streetMatches(text) {
+    const q = streetKey(text).replace(/\s+/g, ' ').trim();
+    if (q.length < 2) return [];
+    const groups = [[], [], []];
+    let complete = false;
+    for (const s of streets) {
+        if (s.name === text.trim()) { complete = true; continue; }      // wat er al staat, hoeft niet voorgesteld te worden
+        let at = s.key.startsWith(q) ? 0 : -1, group = 0;
+        if (at === -1) {
+            const word = [' ', "'"].map(sep => s.key.indexOf(sep + q)).find(i => i !== -1);
+            at = word === undefined ? s.key.indexOf(q) : word + 1;
+            group = word === undefined ? 2 : 1;
+        }
+        if (at !== -1) groups[group].push({ name: s.name, at: s.key.length === s.name.length ? at : -1, length: q.length });
+    }
+    // Staat er al een volledige naam, dan enkel nog namen die ermee beginnen (Kouter -> Kouterdreef)
+    return (complete ? groups[0] : groups.flat()).slice(0, STREET_ROWS);
+}
+
+function showStreets() {
+    const input = $('#wiz-straat'), list = $('#straat-list');
+    if (!input || !list) return;
+    streetRows = document.activeElement === input ? streetMatches(input.value) : [];
+    streetActive = -1;
+    list.hidden = !streetRows.length;
+    // Het getypte stuk staat vet, zodat je ziet waarom een naam erbij staat
+    list.innerHTML = streetRows.map((m, i) => `<button type="button" role="option" id="straat-opt-${i}" aria-selected="false" data-street="${i}">${
+        m.at < 0 ? esc(m.name) : `${esc(m.name.slice(0, m.at))}<b>${esc(m.name.slice(m.at, m.at + m.length))}</b>${esc(m.name.slice(m.at + m.length))}`}</button>`).join('');
+    input.setAttribute('aria-expanded', String(streetRows.length > 0));
+    input.removeAttribute('aria-activedescendant');
+    if (streetRows.length && isDesktop()) list.scrollIntoView({ block: 'nearest' });
+}
+
+function hideStreets() {
+    clearTimeout(streetTimer);
+    const input = $('#wiz-straat'), list = $('#straat-list');
+    streetRows = [];
+    streetActive = -1;
+    if (!input || !list) return;
+    list.hidden = true;
+    list.innerHTML = '';
+    input.setAttribute('aria-expanded', 'false');
+    input.removeAttribute('aria-activedescendant');
+    input.closest('.pad').classList.remove('typing');
+}
+
+function setStreet(value) {
+    ui.wizard.notes.straat = value;
+    $('#wiz-straat-n').textContent = `${value.length} tekens`;
+    refreshStartButton();
+}
+
+function pickStreet(row) {
+    const input = $('#wiz-straat');
+    if (!input || !row) return;
+    input.value = row.name;
+    setStreet(row.name);
+    hideStreets();
+    if (!isDesktop()) input.blur();     // gsm: toetsenbord weg, de vragen eronder komen in beeld
+}
+
+document.addEventListener('focusin', (event) => {
+    if (event.target.id !== 'wiz-straat') return;
+    clearTimeout(streetTimer);
+    // Op een gsm het veld bovenaan zetten: zo passen de voorstellen boven het toetsenbord
+    if (!isDesktop()) {
+        event.target.closest('.pad').classList.add('typing');
+        $('#straat-field').scrollIntoView({ block: 'start' });
+    }
+    showStreets();
+});
+
+document.addEventListener('focusout', (event) => {
+    if (event.target.id !== 'wiz-straat') return;
+    // Even wachten: een tik op een voorstel moet nog aankomen voor de lijst (en de plaats eronder) verdwijnt
+    clearTimeout(streetTimer);
+    streetTimer = setTimeout(() => { if (document.activeElement !== $('#wiz-straat')) hideStreets(); }, 200);
+});
+
+// Een tik op een voorstel neemt de focus niet weg uit het veld
+document.addEventListener('mousedown', (event) => {
+    if (event.target.closest && event.target.closest('#straat-list')) event.preventDefault();
+});
+
 document.addEventListener('keydown', (event) => {
     if (event.key === 'Escape' && ui.sheet) closeSheet();
+    if (event.target.id !== 'wiz-straat' || event.isComposing) return;
+    if (event.key === 'Enter') {
+        event.preventDefault();
+        if (streetActive >= 0) pickStreet(streetRows[streetActive]);
+        else event.target.blur();
+    } else if (event.key === 'Escape') {
+        hideStreets();
+    } else if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && streetRows.length) {
+        event.preventDefault();
+        // Voorbij het laatste voorstel kom je terug bij je eigen tekst (-1)
+        const count = streetRows.length + 1;
+        streetActive = (streetActive + 1 + (event.key === 'ArrowDown' ? 1 : count - 1)) % count - 1;
+        document.querySelectorAll('#straat-list button').forEach((b, i) => b.setAttribute('aria-selected', String(i === streetActive)));
+        if (streetActive >= 0) event.target.setAttribute('aria-activedescendant', `straat-opt-${streetActive}`);
+        else event.target.removeAttribute('aria-activedescendant');
+    }
 });
 
 // Na het invullen van een positie: inzoomen op de afstandscirkel

@@ -26,6 +26,7 @@ const urlsToCache = [
   './data/cards.json',
   './data/rules.json',
   './data/geo-data.json',
+  './data/streets.json',
   './data/stadswijken-gent.geojson',
   './data/Oostende-Antwerpen-Spoorlijn.geojson',
   './data/Oostende-Antwerpen-Spoorlijn-Buffer.geojson',

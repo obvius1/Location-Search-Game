@@ -1,0 +1,92 @@
+// Maakt data/streets.json: de officiële straatnamen in het speelveld, voor de voorstellen bij
+// "Straatnaam" in stap 3. Draai dit opnieuw als het speelveld verandert (GAME_RADIUS, het centrum)
+// of om de lijst te verversen: npm run streets
+//
+// - De schrijfwijze komt uit het adressenregister van Vlaanderen (Basisregisters), per gemeente.
+// - Waar een straat ligt, komt uit de wegsegmenten van Stad Gent en uit OpenStreetMap. Hun schrijfwijze
+//   wordt niet overgenomen: "Coupure Links" op OpenStreetMap heet officieel "Coupure". Wat daar een naam
+//   heeft maar geen officiële straat is (bruggen, parken, perrons, paadjes), valt zo vanzelf weg.
+
+import { writeFileSync } from 'node:fs';
+import { GAME_RADIUS, LOCATIONS, calculateDistance } from './engine.generated.js';
+
+const TOWNS = ['Gent', 'Destelbergen', 'Merelbeke-Melle'];     // de gemeenten waar het speelveld in ligt; Gent gaat voor
+const MARGIN = 300;         // een straat waarvan het midden net buiten het veld ligt, loopt er vaak nog in
+const REGISTER = 'https://api.basisregisters.vlaanderen.be/v2/straatnamen';
+const SEGMENTS = 'https://data.stad.gent/api/explore/v2.1/catalog/datasets/wegsegmenten-gent/exports/json?select=straatnaam,geo_point_2d';
+const OVERPASS = 'https://overpass-api.de/api/interpreter';
+const NO_STREET = new Set(['platform', 'proposed', 'construction']);    // OpenStreetMap: perrons en wat nog niet bestaat
+
+const center = LOCATIONS.center;
+const reach = GAME_RADIUS + MARGIN;
+const tidy = (name) => String(name || '').replace(/\s+/g, ' ').trim();
+const norm = (name) => tidy(name).normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+const loose = (name) => norm(name).replace(/[^\p{L}\p{N}]/gu, '');     // "Ter Luchte doorgang" = "Ter Luchtedoorgang"
+
+async function getJson(url, options = {}) {
+    for (let attempt = 0; ; attempt++) {
+        try {
+            const response = await fetch(url, { ...options, headers: { 'user-agent': 'street-list-builder/1.0', ...options.headers } });
+            if (!response.ok) throw new Error(`${response.status} bij ${url}`);
+            return await response.json();
+        } catch (error) {
+            if (attempt === 3) throw error;
+            await new Promise(resolve => setTimeout(resolve, 2000 * (attempt + 1)));
+        }
+    }
+}
+
+// --- Waar liggen de straten? ---
+const located = new Map();      // naam -> { gent: komt uit de wegsegmenten van Gent }
+function seen(name, lat, lng, gent) {
+    name = tidy(name);
+    if (!name || calculateDistance(center.lat, center.lng, lat, lng) > reach) return;
+    located.set(name, { gent: gent || (located.get(name) || {}).gent || false });
+}
+for (const segment of await getJson(SEGMENTS)) {
+    if (segment.geo_point_2d) seen(segment.straatnaam, segment.geo_point_2d.lat, segment.geo_point_2d.lon, true);
+}
+const query = `[out:json][timeout:120];way[highway][name](around:${reach},${center.lat},${center.lng});out tags center;`;
+const osm = await getJson(OVERPASS, { method: 'POST', body: new URLSearchParams({ data: query }) });
+for (const way of osm.elements) {
+    if (way.center && !NO_STREET.has(way.tags.highway)) seen(way.tags.name, way.center.lat, way.center.lon, false);
+}
+
+// --- De officiële schrijfwijze ---
+const byNorm = new Map(), byLoose = new Map();
+const add = (map, key, entry) => map.set(key, [...(map.get(key) || []), entry]);
+for (const town of TOWNS) {
+    let url = `${REGISTER}?${new URLSearchParams({ gemeentenaam: town, status: 'inGebruik', limit: 500 })}`;
+    while (url) {
+        if (!url.startsWith(REGISTER)) throw new Error(`Onverwachte verwijzing: ${url}`);
+        const page = await getJson(url, { headers: { accept: 'application/json' } });
+        for (const street of page.straatnamen || []) {
+            const name = tidy(street.straatnaam.geografischeNaam.spelling);
+            add(byNorm, norm(name), { town, name });
+            add(byLoose, loose(name), { town, name });
+        }
+        url = page.volgende;
+    }
+}
+
+const chosen = new Map();       // genormaliseerde naam -> { town, name }: één schrijfwijze per naam
+const leftOut = [];
+for (const [name, where] of [...located].sort(([a], [b]) => (a < b ? -1 : 1))) {
+    const hits = byNorm.get(norm(name)) || byLoose.get(loose(name));
+    if (!hits) { leftOut.push(name); continue; }
+    // Een wegsegment van Gent is een Gentse straat; anders de eerste gemeente die de naam kent
+    const hit = (where.gent && hits.find(h => h.town === 'Gent')) || hits[0];
+    const key = norm(hit.name);
+    if (!chosen.has(key) || (hit.town === 'Gent' && chosen.get(key).town !== 'Gent')) chosen.set(key, hit);
+}
+
+const order = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+const streets = [...new Set([...chosen.values()].map(hit => hit.name))].sort((a, b) => order(norm(a), norm(b)) || order(a, b));
+const source = `Straatnamen: Basisregisters Vlaanderen (Digitaal Vlaanderen), stand ${new Date().toISOString().slice(0, 10)}. Ligging: Wegsegmenten Stad Gent en OpenStreetMap.`;
+// Eén naam per regel: zo toont een diff welke straten erbij kwamen of wegvielen
+const output = `{"source":${JSON.stringify(source)},\n"streets":[\n${streets.map(name => JSON.stringify(name)).join(',\n')}\n]}\n`;
+writeFileSync(new URL('../data/streets.json', import.meta.url), output);
+
+const perTown = TOWNS.map(town => `${town} ${[...chosen.values()].filter(hit => hit.town === town).length}`).join(', ');
+console.log(`data/streets.json: ${streets.length} straatnamen (${perTown}), ${Math.round(output.length / 1024)} kB`);
+console.log(`${leftOut.length} namen in het veld zijn geen officiële straat en staan er niet in${process.argv.includes('--all') ? ':\n  ' + leftOut.join('\n  ') : ' (toon ze met --all)'}`);

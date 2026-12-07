@@ -106,6 +106,7 @@ gent-location-game/
 │   ├── cards.json          # Kaartdefinities (hider checklist + speelkaarten)
 │   ├── geo-data.json       # POI-locaties (colruyts, bibliotheken, etc.)
 │   ├── rules.json          # Vaste + optionele spelregels
+│   ├── streets.json        # Officiële straatnamen in het speelveld (voorstellen bij het typen)
 │   ├── stadswijken-gent.geojson  # GeoJSON met Gentse wijken
 │   └── Oostende-Antwerpen-Spoorlijn(-Buffer).geojson  # Spoorlijn en 800 m-zone
 ├── icons/                  # PWA app icons
@@ -113,6 +114,7 @@ gent-location-game/
 │   ├── worker.js           # Spelserver (Cloudflare Worker + Durable Object per spel)
 │   ├── build.mjs           # Bundelt de spelcode en data van de app voor de server
 │   ├── test-engine.mjs     # Test van de gedeelde spelcode
+│   ├── build-streets.mjs   # Maakt data/streets.json opnieuw (npm run streets)
 │   ├── test-answers.mjs    # Enkel voor de tests: het antwoord van een team, berekend uit zijn fiets
 │   └── test-api.mjs        # Test van de server: volledig spel met twee teams
 ├── wrangler.jsonc          # Cloudflare-configuratie

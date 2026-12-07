@@ -81,6 +81,14 @@ h1, h2, h3 { font-family: var(--f-head); font-stretch: 75%; font-weight: 800; li
 .field label, .field .label { font-weight: 700; font-size: 15px; }
 .input { width: 100%; border: 1.5px solid var(--line); border-radius: 6px; padding: 12px 14px; background: var(--surface); min-height: 50px; }
 .input:focus { border-color: var(--ink); }
+/* Voorstellen onder een tekstveld (straatnaam) */
+.suggest { display: flex; flex-direction: column; border: 1.5px solid var(--ink); border-radius: 6px; overflow: hidden; background: var(--surface); }
+.suggest button { border: 0; border-top: 1px solid var(--line); background: none; text-align: left; padding: 11px 14px; min-height: 46px; }
+.suggest button:first-child { border-top: 0; }
+.suggest button[aria-selected="true"] { background: var(--ink); color: var(--surface); }
+/* Ruimte onder de stap terwijl je typt, zodat het veld tot bovenaan kan schuiven (toetsenbord van de gsm) */
+.pad.typing { padding-bottom: 70vh; }
+#straat-field { scroll-margin-top: calc(12px + var(--toast-h, 0px)); }
 .inline { display: flex; gap: 8px; }
 .inline .input { flex: 1; min-width: 0; }
 .inline .btn { min-height: 50px; padding: 10px 14px; font-size: 15px; }
