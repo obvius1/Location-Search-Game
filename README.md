@@ -75,13 +75,10 @@ Lokaal uitproberen: `npm run dev` (http://localhost:8787). Testen: `npm test` (s
 
 Niet uitrollen met gewijzigde kaarten (`data/cards.json`) terwijl er een spel loopt: de kaartnummers van dat spel wijzen dan naar andere vragen.
 
-### GitHub Pages (enkel de app, zonder server)
-1. Push de repository naar GitHub
-2. Ga naar **Settings → Pages**
-3. Selecteer branch **main** en root **/**
-4. De app is live op: `https://JOUW-USERNAME.github.io/gent-location-game/`
+### GitHub Pages (oud adres)
+Op het GitHub Pages-adres staat enkel een doorverwijzing naar Cloudflare (`.github/verhuisd/`). De laatste versie zonder server is bewaard als tag `oude-versie`.
 
-Daar vindt de app geen spelserver en speelt elk toestel zijn eigen spel.
+Die oude versie terug online zetten: op GitHub **Actions → GitHub Pages → Run workflow** en kies **oude versie**. Terug naar de doorverwijzing: hetzelfde met **doorverwijzing**.
 
 ## 🛠️ Technische details
 

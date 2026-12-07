@@ -10,7 +10,7 @@ Dit bestand is voor AI-assistenten, zodat ze het project snel begrijpen zonder d
 **Type**: Progressive Web App (PWA), gemaakt voor de gsm
 **Doel**: Locatiespel voor 2 teams in Gent. Elk team verstopt een fiets, het andere team zoekt die via taken en vragen.
 **Stack**: Vanilla JavaScript, HTML/CSS, Leaflet 1.9.4, polygon-clipping 0.15.7 (via unpkg), localStorage. Server: Cloudflare Worker + Durable Objects (wrangler)
-**Deployment**: GitHub Pages (statische site, zonder server) en/of Cloudflare Workers (dezelfde app + spelserver, `npm run deploy`)
+**Deployment**: Cloudflare Workers (app + spelserver, `npm run deploy`). Op het oude GitHub Pages-adres staat enkel een doorverwijzing; de laatste versie zonder server is tag `oude-versie` en komt terug via de workflow "GitHub Pages" (handmatig, keuze "oude versie")
 **Laatst bijgewerkt**: 6 december 2026
 
 Er speelt op dit moment niemand een spel. Oude opgeslagen spellen hoeven niet compatibel te blijven.

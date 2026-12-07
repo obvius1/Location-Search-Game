@@ -1,9 +1,22 @@
-name: Deploy to GitHub Pages
+name: GitHub Pages
+
+# De app staat op Cloudflare. Op het oude GitHub Pages-adres staat enkel een doorverwijzing.
+# De oude versie zonder server (tag "oude-versie") terugzetten: Actions > GitHub Pages >
+# Run workflow > "oude versie". Opnieuw de doorverwijzing: hetzelfde met "doorverwijzing".
 
 on:
   push:
     branches: [ main ]
+    paths: [ '.github/workflows/deploy.yml', '.github/verhuisd/**' ]
   workflow_dispatch:
+    inputs:
+      site:
+        description: Wat komt er op het GitHub Pages-adres
+        type: choice
+        default: doorverwijzing
+        options:
+          - doorverwijzing
+          - oude versie
 
 permissions:
   contents: read
@@ -23,15 +36,17 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-        
+        with:
+          ref: ${{ inputs.site == 'oude versie' && 'refs/tags/oude-versie' || github.sha }}
+
       - name: Setup Pages
         uses: actions/configure-pages@v4
-        
+
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
         with:
-          path: '.'
-          
+          path: ${{ inputs.site == 'oude versie' && '.' || '.github/verhuisd' }}
+
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
