@@ -331,6 +331,7 @@ function renderPanel() {
         const scroll = panel.scrollTop;
         panel.innerHTML = html;
         panel.scrollTop = scroll;
+        showStreets();      // stap 3: de straten bij de pin staan er meteen
     }
 }
 
@@ -841,7 +842,7 @@ function renderWizard() {
             <div class="field" id="straat-field"><label for="wiz-straat">Straatnaam (volledige officiële naam)</label>
                 <input class="input" id="wiz-straat" value="${esc(w.notes.straat)}" autocomplete="off" autocorrect="off" autocapitalize="words" spellcheck="false" enterkeyhint="done" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="straat-list">
                 <div class="suggest" id="straat-list" role="listbox" aria-label="Straatnamen" hidden></div>
-                <span class="why" id="wiz-straat-n">${w.notes.straat.length} tekens</span></div>
+                <span class="why${streetNote(w.notes.straat).far ? ' far' : ''}" id="wiz-straat-n">${esc(streetNote(w.notes.straat).text)}</span></div>
             <div class="field"><span class="label" id="note-eenrichting">Eenrichtingsstraat?</span><div class="seg" data-note="eenrichting" role="group" aria-labelledby="note-eenrichting">${['Ja', 'Nee'].map(v => `<button aria-pressed="${w.notes.eenrichting === v}">${v}</button>`).join('')}</div></div>
             <div class="field"><span class="label" id="note-boom">Boom (min. 2 m hoog) binnen 5 m?</span><div class="seg" data-note="boom" role="group" aria-labelledby="note-boom">${['Ja', 'Nee'].map(v => `<button aria-pressed="${w.notes.boom === v}">${v}</button>`).join('')}</div></div>
         </section>
@@ -1386,7 +1387,9 @@ function refreshStartButton() {
  * Het blijft een gewoon tekstveld: een naam die er niet bij staat mag ook, en zonder lijst werkt het even goed.
  */
 const STREET_ROWS = 4;      // zoveel passen er op een kleine gsm tussen het veld en het toetsenbord
-let streets = [];           // [{ name, key }]
+const STREET_NEAR = 150;    // meter: zo dicht bij de pin wordt een straat voorgesteld; verder dan dit valt ze op
+let streets = [];           // [{ name, key, lines }]: lines = tracé in meters tegenover het centrum, elk punt als verschil met het vorige
+let streetNear = null;      // { id, meters }: de afstand van de pin tot elke straat, één keer berekend per pin
 let streetRows = [];        // de voorstellen die nu onder het veld staan
 let streetActive = -1;      // aangeduid met de pijltjestoetsen
 let streetTimer = null;
@@ -1400,8 +1403,10 @@ function streetKey(text) {
 async function loadStreets() {
     try {
         const data = await (await fetch('./data/streets.json')).json();
-        streets = data.streets.map(name => ({ name, key: streetKey(name) }));
-        showStreets();      // wie al aan het typen was, krijgt nu voorstellen
+        streets = data.streets.map(([name, lines]) => ({ name, key: streetKey(name), lines }));
+        streetNear = null;
+        showStreets();      // wie al in stap 3 zit, krijgt nu voorstellen
+        refreshStreetNote();
     } catch { /* zonder lijst is het een gewoon tekstveld */ }
 }
 
@@ -1425,18 +1430,75 @@ function streetMatches(text) {
     return (complete ? groups[0] : groups.flat()).slice(0, STREET_ROWS);
 }
 
+/** Afstand in meter van de pin (stap 2) tot elke straat van de lijst */
+function streetMeters() {
+    const pin = ui.wizard && ui.wizard.location, c = LOCATIONS.center;
+    if (!pin || !c || !streets.length) return null;
+    const id = `${pin.lat},${pin.lng}`;
+    if (streetNear && streetNear.id === id) return streetNear.meters;
+    const perLat = calculateDistance(c.lat, c.lng, c.lat + 0.01, c.lng) * 100;
+    const perLng = calculateDistance(c.lat, c.lng, c.lat, c.lng + 0.01) * 100;
+    const px = (pin.lng - c.lng) * perLng, py = (pin.lat - c.lat) * perLat;
+    const meters = new Map();
+    for (const s of streets) {
+        let best = Infinity;
+        for (const line of s.lines) {
+            let ax = line[0], ay = line[1];
+            best = Math.min(best, Math.hypot(ax - px, ay - py));
+            for (let i = 2; i < line.length; i += 2) {
+                const dx = line[i], dy = line[i + 1];
+                const along = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy || 1)));
+                best = Math.min(best, Math.hypot(ax + along * dx - px, ay + along * dy - py));
+                ax += dx; ay += dy;
+            }
+        }
+        meters.set(s.key, best);
+    }
+    streetNear = { id, meters };
+    return meters;
+}
+
+/** De straten het dichtst bij de pin: wat je meestal nodig hebt, zonder te typen */
+function nearestStreets() {
+    const meters = streetMeters();
+    if (!meters) return [];
+    return streets.map(s => ({ name: s.name, at: -1, meters: meters.get(s.key) }))
+        .filter(m => m.meters <= STREET_NEAR)
+        .sort((a, b) => a.meters - b.meters)
+        .slice(0, STREET_ROWS - 1);
+}
+
+/** Onder het veld: het aantal tekens, en de afstand als de gekozen straat ver van de pin ligt (vergissing of verkeerde pin) */
+function streetNote(value) {
+    const meters = streetMeters();
+    const away = meters ? meters.get(streetKey(value.trim())) : undefined;
+    const far = away !== undefined && away > STREET_NEAR;
+    return { text: `${value.length} tekens${far ? ` · ${formatMeters(away)} van je pin` : ''}`, far };
+}
+
+function refreshStreetNote() {
+    const note = $('#wiz-straat-n');
+    if (!note) return;
+    const now = streetNote(ui.wizard.notes.straat);
+    note.textContent = now.text;
+    note.classList.toggle('far', now.far);
+}
+
 function showStreets() {
     const input = $('#wiz-straat'), list = $('#straat-list');
     if (!input || !list) return;
-    streetRows = document.activeElement === input ? streetMatches(input.value) : [];
+    const focused = document.activeElement === input;
+    // Leeg veld: de straten bij de pin. Anders, tijdens het typen: wat past bij wat er staat
+    streetRows = !input.value.trim() ? nearestStreets() : focused ? streetMatches(input.value) : [];
     streetActive = -1;
     list.hidden = !streetRows.length;
     // Het getypte stuk staat vet, zodat je ziet waarom een naam erbij staat
-    list.innerHTML = streetRows.map((m, i) => `<button type="button" role="option" id="straat-opt-${i}" aria-selected="false" data-street="${i}">${
-        m.at < 0 ? esc(m.name) : `${esc(m.name.slice(0, m.at))}<b>${esc(m.name.slice(m.at, m.at + m.length))}</b>${esc(m.name.slice(m.at + m.length))}`}</button>`).join('');
+    list.innerHTML = streetRows.map((m, i) => `<button type="button" role="option" id="straat-opt-${i}" aria-selected="false" data-street="${i}"><span>${
+        m.at < 0 ? esc(m.name) : `${esc(m.name.slice(0, m.at))}<b>${esc(m.name.slice(m.at, m.at + m.length))}</b>${esc(m.name.slice(m.at + m.length))}`}</span>${
+        m.meters === undefined ? '' : `<span class="d">${formatMeters(m.meters)}</span>`}</button>`).join('');
     input.setAttribute('aria-expanded', String(streetRows.length > 0));
     input.removeAttribute('aria-activedescendant');
-    if (streetRows.length && isDesktop()) list.scrollIntoView({ block: 'nearest' });
+    if (streetRows.length && focused && isDesktop()) list.scrollIntoView({ block: 'nearest' });
 }
 
 function hideStreets() {
@@ -1454,7 +1516,7 @@ function hideStreets() {
 
 function setStreet(value) {
     ui.wizard.notes.straat = value;
-    $('#wiz-straat-n').textContent = `${value.length} tekens`;
+    refreshStreetNote();
     refreshStartButton();
 }
 
@@ -1482,7 +1544,12 @@ document.addEventListener('focusout', (event) => {
     if (event.target.id !== 'wiz-straat') return;
     // Even wachten: een tik op een voorstel moet nog aankomen voor de lijst (en de plaats eronder) verdwijnt
     clearTimeout(streetTimer);
-    streetTimer = setTimeout(() => { if (document.activeElement !== $('#wiz-straat')) hideStreets(); }, 200);
+    streetTimer = setTimeout(() => {
+        const input = $('#wiz-straat');
+        if (!input || document.activeElement === input) return;
+        input.closest('.pad').classList.remove('typing');
+        showStreets();
+    }, 200);
 });
 
 // Een tik op een voorstel neemt de focus niet weg uit het veld

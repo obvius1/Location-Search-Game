@@ -83,7 +83,10 @@ h1, h2, h3 { font-family: var(--f-head); font-stretch: 75%; font-weight: 800; li
 .input:focus { border-color: var(--ink); }
 /* Voorstellen onder een tekstveld (straatnaam) */
 .suggest { display: flex; flex-direction: column; border: 1.5px solid var(--ink); border-radius: 6px; overflow: hidden; background: var(--surface); }
-.suggest button { border: 0; border-top: 1px solid var(--line); background: none; text-align: left; padding: 11px 14px; min-height: 46px; }
+.suggest button { display: flex; align-items: center; justify-content: space-between; gap: 12px; border: 0; border-top: 1px solid var(--line); background: none; text-align: left; padding: 11px 14px; min-height: 46px; }
+.suggest .d { flex: none; font-family: var(--f-mono); font-size: 13px; color: var(--muted); }
+.suggest button[aria-selected="true"] .d { color: inherit; }
+.why.far { color: var(--zone); font-weight: 700; }
 .suggest button:first-child { border-top: 0; }
 .suggest button[aria-selected="true"] { background: var(--ink); color: var(--surface); }
 /* Ruimte onder de stap terwijl je typt, zodat het veld tot bovenaan kan schuiven (toetsenbord van de gsm) */
