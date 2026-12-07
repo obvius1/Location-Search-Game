@@ -22,19 +22,8 @@
       "purpose": "any"
     }
   ],
-  "categories": ["games", "navigation"],
-  "shortcuts": [
-    {
-      "name": "Start nieuw spel",
-      "short_name": "Nieuw spel",
-      "description": "Start een nieuw spel met nieuwe seed",
-      "url": "./",
-      "icons": [
-        {
-          "src": "./icons/android-chrome-192x192.png",
-          "sizes": "192x192"
-        }
-      ]
-    }
+  "categories": [
+    "games",
+    "navigation"
   ]
 }

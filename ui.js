@@ -281,6 +281,8 @@ function render() {
     renderMapOverlay();
     renderOverlay();
     if (map) map.invalidateSize();
+    syncWakeLock();
+    protectStorage();
 }
 
 function renderHeader() {
@@ -780,6 +782,7 @@ function renderMore() {
             <button class="row" data-open="coords"><div class="txt"><div class="q">Positie delen of coördinaten nakijken</div></div>${ARROW}</button>
             <label class="toggle"><div class="txt"><div class="q" style="font-weight:700">Live locatie</div><div class="meta">Toont waar je bent en of je in een uitgesloten zone staat. Uitzetten spaart batterij.</div></div>
                 <input type="checkbox" class="switch" id="live-toggle" ${liveTrackingEnabled ? 'checked' : ''} aria-label="Live locatie"></label></section>
+        ${deviceBlock()}
         <section class="block"><h2 class="head">Jouw fiets</h2>
             ${showBike && bike
                 ? `<dl class="kv"><dt>Wijk</dt><dd>${esc(wijk ? wijk.name : 'onbekend')}</dd><dt>Coördinaten</dt><dd class="mono">${fmtCoord(bike)}</dd>
@@ -1227,6 +1230,13 @@ document.addEventListener('click', (event) => {
 
     // Kaart
     if (t.id === 'toggle-bike') { Game.setShowBike(!Game.showBike()); showBikeOnMap(); render(); return; }
+    if (t.id === 'install-app' && installPrompt) {
+        const prompt = installPrompt;
+        installPrompt = null;
+        prompt.prompt();
+        prompt.userChoice.finally(() => render());
+        return;
+    }
     if (t.id === 'toggle-legend') { ui.legend = !ui.legend; renderMapOverlay(); return; }
     if (t.id === 'clear-pin') { ui.pin = null; setPinMarker(null); renderMapOverlay(); return; }
     if (t.id === 'pin-to-map') {
@@ -1353,6 +1363,11 @@ document.addEventListener('input', (event) => {
     if (t.id === 'wiz-code') {
         ui.wizard.zoneLock = ruleFromCode(t.value);
         if ($('#zone-rule')) $('#zone-rule').checked = ui.wizard.zoneLock;
+        return;
+    }
+    if (t.id === 'awake-toggle') {
+        try { localStorage.setItem(AWAKE_KEY, String(t.checked)); } catch { /* enkel deze sessie */ }
+        syncWakeLock();
         return;
     }
     if (t.id === 'live-toggle') {
@@ -1570,6 +1585,66 @@ document.addEventListener('keydown', (event) => {
         else event.target.removeAttribute('aria-activedescendant');
     }
 });
+
+/* ===== Toestel: scherm aan, installeren, opslag ===== */
+
+const AWAKE_KEY = 'keepAwake';
+let wakeLock = null;
+let installPrompt = null;        // Android/desktop: de browser biedt installeren aan
+let storageAsked = false;
+
+function keepAwakeOn() {
+    try { return localStorage.getItem(AWAKE_KEY) !== 'false'; } catch { return true; }
+}
+
+// Tijdens een spel blijft het scherm aan, zodat de kaart en de live locatie blijven lopen.
+// De browser laat het slot los zodra de app naar de achtergrond gaat: daarom opnieuw vragen bij terugkeer.
+async function syncWakeLock() {
+    const want = ui.screen === 'game' && keepAwakeOn() && document.visibilityState === 'visible';
+    if (!('wakeLock' in navigator)) return;
+    if (!want) {
+        if (wakeLock) { const lock = wakeLock; wakeLock = null; lock.release().catch(() => {}); }
+        return;
+    }
+    if (wakeLock) return;
+    try {
+        const lock = await navigator.wakeLock.request('screen');
+        if (wakeLock) { lock.release().catch(() => {}); return; }
+        wakeLock = lock;
+        lock.addEventListener('release', () => { if (wakeLock === lock) wakeLock = null; });
+    } catch { /* geweigerd (bv. spaarstand): het scherm dooft dan gewoon */ }
+}
+document.addEventListener('visibilitychange', syncWakeLock);
+
+// Vraag de browser om een lopend spel niet te wissen als de gsm ruimte tekort komt
+function protectStorage() {
+    if (storageAsked || ui.screen !== 'game') return;
+    storageAsked = true;
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+}
+
+const isInstalled = () => window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const isIos = () => /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
+window.addEventListener('beforeinstallprompt', (event) => {
+    event.preventDefault();
+    installPrompt = event;
+    if (ui.screen === 'game' && ui.tab === 'more') renderPanel();
+});
+window.addEventListener('appinstalled', () => {
+    installPrompt = null;
+    if (ui.screen === 'game' && ui.tab === 'more') renderPanel();
+});
+
+function deviceBlock() {
+    const install = isInstalled() ? ''
+        : installPrompt ? '<button class="btn" id="install-app">Zet op startscherm</button>'
+        : isIos() ? '<p class="why">Op startscherm: deelknop van Safari, dan "Zet op beginscherm".</p>' : '';
+    const awake = 'wakeLock' in navigator
+        ? `<label class="toggle"><div class="txt"><div class="q" style="font-weight:700">Scherm aan houden</div><div class="meta">Tijdens het spel dooft het scherm niet. Uitzetten spaart batterij.</div></div>
+                <input type="checkbox" class="switch" id="awake-toggle" ${keepAwakeOn() ? 'checked' : ''} aria-label="Scherm aan houden"></label>` : '';
+    return awake || install ? `<section class="block"><h2 class="head">Toestel</h2>${awake}${install}</section>` : '';
+}
 
 // Na het invullen van een positie: inzoomen op de afstandscirkel
 document.addEventListener('change', (event) => {

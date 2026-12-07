@@ -8,6 +8,7 @@ Dit bestand is voor AI-assistenten, zodat ze het project snel begrijpen zonder d
 
 **Naam**: Jet Lag Gent (Gent Location Game)
 **Type**: Progressive Web App (PWA), gemaakt voor de gsm
+**Toestel** (ui.js, sectie "Toestel"): tijdens een spel houdt de app het scherm aan (Wake Lock, schakelaar onder Meer, sleutel `keepAwake`), vraagt ze de browser het spel niet te wissen (`navigator.storage.persist`) en toont ze onder Meer "Zet op startscherm" als de browser installeren aanbiedt (op iPhone enkel een regel uitleg)
 **Doel**: Locatiespel voor 2 teams in Gent. Elk team verstopt een fiets, het andere team zoekt die via taken en vragen.
 **Stack**: Vanilla JavaScript, HTML/CSS, Leaflet 1.9.4, polygon-clipping 0.15.7 (via unpkg), localStorage. Server: Cloudflare Worker + Durable Objects (wrangler)
 **Deployment**: Cloudflare Workers (app + spelserver, `npm run deploy`). Op het oude GitHub Pages-adres staat enkel een doorverwijzing; de laatste versie zonder server is tag `oude-versie` en komt terug via de workflow "GitHub Pages" (handmatig, keuze "oude versie")
