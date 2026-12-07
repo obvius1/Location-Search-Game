@@ -365,8 +365,7 @@ function renderMapOverlay() {
             <span><i class="sw sw-area"></i>Uitgesloten</span>
             <span><i class="sw sw-dot"></i>Jij (live)</span>
             <span><i class="sw sw-pin" style="--pin:#2AAD27"></i>Jouw fiets${showBike ? '' : ' (verborgen)'}</span>
-            ${end ? '<span><i class="sw sw-pin" style="--pin:#E8730C"></i>Fiets tegenstander</span>' : ''}
-            <span><i class="sw sw-pin" style="--pin:#CB2B3E"></i>WEC (midden)</span>
+            <span><i class="sw sw-mid"></i>WEC (midden)</span>
             <span><i class="sw sw-block" style="--c:rgba(196,138,0,.8)"></i>R40</span>
             <span><i class="sw sw-block" style="--c:rgba(42,111,174,.7)"></i>Leie-Schelde</span>
         </div>` : ''}

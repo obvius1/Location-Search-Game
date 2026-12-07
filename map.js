@@ -55,8 +55,8 @@ function initializeMap() {
         crossOrigin: true   // zo kan de service worker de tegels bewaren voor offline
     }).addTo(map);
 
-    // Markeer de WEC (centrum)
-    L.marker([LOCATIONS.center.lat, LOCATIONS.center.lng], { icon: MARKER_ICON('red') })
+    // De WEC (centrum): een klein punt, zodat het niet tussen de fietsen en de vraagpunten opvalt
+    L.circleMarker([LOCATIONS.center.lat, LOCATIONS.center.lng], { radius: 4, color: '#fff', weight: 1.5, fillColor: '#111417', fillOpacity: 1 })
         .addTo(map).bindPopup('<b>WEC</b><br>Centrum van het speelveld');
 
     // Speelveldgrootte in teksten, afgeleid van GAME_RADIUS (bv. 3500 → "3,5")
