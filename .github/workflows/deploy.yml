@@ -39,13 +39,18 @@ jobs:
         with:
           ref: ${{ inputs.site == 'oude versie' && 'refs/tags/oude-versie' || github.sha }}
 
+      # Een verborgen map (.github) komt niet in het artefact, dus eerst kopiëren
+      - name: Doorverwijzing klaarzetten
+        if: inputs.site != 'oude versie'
+        run: cp -r .github/verhuisd _site
+
       - name: Setup Pages
         uses: actions/configure-pages@v4
 
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
         with:
-          path: ${{ inputs.site == 'oude versie' && '.' || '.github/verhuisd' }}
+          path: ${{ inputs.site == 'oude versie' && '.' || '_site' }}
 
       - name: Deploy to GitHub Pages
         id: deployment
