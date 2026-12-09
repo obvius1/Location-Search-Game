@@ -252,11 +252,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     map.on('click', (event) => {
         if (ui.screen === 'wizard' && ui.wizard.step === 2) {
             setWizardLocation(event.latlng);
-            // Op het hele speelveld zit een vingertik al gauw een straat naast: zoom in zodat je de pin precies kan verslepen
-            if (map.getZoom() < 16) {
-                const sheet = $('.sheet');
-                centerOn(event.latlng, 17, sheet && !isDesktop() ? sheet.offsetHeight : 0);
-            }
+            // Op het hele speelveld zit een vingertik al gauw een straat naast: zoom in zodat je de pin precies kan verslepen.
+            // Rond de plek van de tik, zodat een dubbeltik op dezelfde plek blijft en de pin niet verspringt.
+            if (map.getZoom() < 16 && isWithinGameZone(event.latlng.lat, event.latlng.lng).valid) map.setZoomAround(event.containerPoint, 17);
         }
         else if (planActive()) setPlanPos(event.latlng);
     });
@@ -881,7 +879,8 @@ function wizardLocationSheet() {
         // Wijk en dichtste straat: daaraan zie je meteen of de pin juist staat
         const wijk = zone.valid ? getNeighborhoodAtLocation(w.location.lat, w.location.lng) : null;
         const street = zone.valid ? nearestStreets()[0] : null;
-        details = `<dl class="kv">${wijk ? `<dt>Wijk</dt><dd>${esc(wijk.name)}</dd>` : ''}${street ? `<dt>Straat</dt><dd>${esc(street.name)} <span class="d">${formatMeters(street.meters)}</span></dd>` : ''}${w.accuracy ? `<dt>GPS</dt><dd>tot op ${Math.round(w.accuracy)} m</dd>` : ''}</dl>`;
+        const rows = `${wijk ? `<dt>Wijk</dt><dd>${esc(wijk.name)}</dd>` : ''}${street ? `<dt>Straat</dt><dd>${esc(street.name)} <span class="d">${formatMeters(street.meters)}</span></dd>` : ''}${w.accuracy ? `<dt>GPS</dt><dd>tot op ${Math.round(w.accuracy)} m</dd>` : ''}`;
+        details = rows ? `<dl class="kv">${rows}</dl>` : '';
     }
     const valid = w.location && isWithinGameZone(w.location.lat, w.location.lng).valid;
     return `<div class="sheet" role="dialog" aria-label="Waar staat je fiets?">
@@ -1437,6 +1436,7 @@ async function loadStreets() {
         streetNear = null;
         showStreets();      // wie al in stap 3 zit, krijgt nu voorstellen
         refreshStreetNote();
+        if (ui.screen === 'wizard' && ui.wizard.step === 2 && ui.wizard.location) renderOverlay();   // en in stap 2 de dichtste straat
     } catch { /* zonder lijst is het een gewoon tekstveld */ }
 }
 
