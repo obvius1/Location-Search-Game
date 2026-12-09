@@ -2,7 +2,7 @@
   "name": "jet-lag-gent",
   "private": true,
   "type": "module",
-  "description": "Jet Lag Gent: de app (statische bestanden) en de spelserver (Cloudflare Worker)",
+  "description": "Jet Lag: The Knock-Off: de app (statische bestanden) en de spelserver (Cloudflare Worker)",
   "scripts": {
     "build": "node server/build.mjs",
     "streets": "node server/build.mjs && node server/build-streets.mjs",

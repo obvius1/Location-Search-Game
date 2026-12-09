@@ -250,7 +250,14 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     // Klik op de kaart tijdens het instellen van de locatie: fiets daar zetten
     map.on('click', (event) => {
-        if (ui.screen === 'wizard' && ui.wizard.step === 2) setWizardLocation(event.latlng);
+        if (ui.screen === 'wizard' && ui.wizard.step === 2) {
+            setWizardLocation(event.latlng);
+            // Op het hele speelveld zit een vingertik al gauw een straat naast: zoom in zodat je de pin precies kan verslepen
+            if (map.getZoom() < 16) {
+                const sheet = $('.sheet');
+                centerOn(event.latlng, 17, sheet && !isDesktop() ? sheet.offsetHeight : 0);
+            }
+        }
         else if (planActive()) setPlanPos(event.latlng);
     });
 
@@ -292,7 +299,7 @@ function renderHeader() {
         return;
     }
     const titles = { map: 'Kaart', cards: 'Flop', more: 'Meer' };
-    $('#top-title').textContent = isDesktop() ? 'Jet Lag Gent' : titles[ui.tab];
+    $('#top-title').textContent = isDesktop() ? 'Jet Lag: The Knock-Off' : titles[ui.tab];
     $('#top-sub').textContent = `${Game.data().seed} · ${Game.solved().length} opgelost${onlineStatusSuffix()}`;
 }
 
@@ -382,7 +389,7 @@ function renderCards() {
         const list = flop.filter(c => c.phase === phase);
         return `<section class="block"><h2 class="head"><i class="line-mark lm${phase}"></i><span style="white-space:nowrap">${PHASES[phase]}</span><span class="n">${list.length} in flop · ${Game.deckLeft(phase)} in deck</span></h2>
             ${list.length ? `<div class="list">${list.map(c => `<button class="row" data-card="${esc(c.id)}">
-                <div class="txt"><div class="q">${esc(c.question)}</div><div class="meta">${esc(c.task)}</div></div>${ARROW}</button>`).join('')}</div>`
+                <div class="txt"><div class="q">${esc(c.task)}</div><div class="meta">${esc(c.question)}</div></div>${ARROW}</button>`).join('')}</div>`
                 : '<p class="why">Geen kaarten meer in deze fase.</p>'}</section>`;
     };
     const solved = [...Game.solved()].reverse();
@@ -751,9 +758,9 @@ function tourSheet() {
 
 /* ===== Meer ===== */
 
-function ruleToggle(locked, checked) {
+function ruleToggle(locked, checked, short = false) {
     return `<label class="toggle"><div class="txt"><div class="q" style="font-weight:700">Geen taken in uitgesloten zones</div>
-        <div class="meta">${OPTIONAL_RULE_TEXTS.map(esc).join(' ')}</div></div>
+        <div class="meta">${short ? 'Taken enkel in open zones' : OPTIONAL_RULE_TEXTS.map(esc).join(' ')}</div></div>
         <input type="checkbox" class="switch" id="zone-rule" ${checked ? 'checked' : ''} ${locked ? 'disabled' : ''} aria-label="Geen taken in uitgesloten zones"></label>`;
 }
 
@@ -803,7 +810,7 @@ function renderMore() {
             ${ui.confirmReset ? `<p><strong>Dit wist alle antwoorden, zones en je fietslocatie op dit toestel.</strong></p>
                 <div class="pair"><button class="btn btn-danger" id="reset-yes">Nieuw spel</button><button class="btn" id="reset-no">Annuleer</button></div>`
                 : '<button class="btn btn-quiet" id="reset">Nieuw spel starten</button>'}</section>
-        <p class="app-version">Jet Lag Gent · versie ${APP_VERSION}</p>
+        <p class="app-version">Jet Lag: The Knock-Off · versie ${APP_VERSION}</p>
     </div>`;
 }
 
@@ -833,8 +840,8 @@ function renderWizard() {
     const missing = done < photoItems.length ? `Nog ${photoItems.length - done} foto${photoItems.length - done === 1 ? '' : "'s"}` : 'Vul de notities in';
     return `<div class="pad">${steps}
         <h2 class="step-title">Leg je plek vast</h2>
-        <section class="block"><h2 class="head">Foto's<span class="n">${done}/${photoItems.length}</span></h2><div>
-            ${photoItems.map((item, i) => `<label class="check"><input type="checkbox" data-photo="${i}" ${w.photos[i] ? 'checked' : ''}>${esc(item)}</label>`).join('')}</div></section>
+        <section class="block"><h2 class="head">Foto's vanaf je fiets<span class="n">${done}/${photoItems.length}</span></h2><div class="checks-2">
+            ${photoItems.map((item, i) => `<label class="check"><input type="checkbox" data-photo="${i}" ${w.photos[i] ? 'checked' : ''}>${esc(photoLabel(item))}</label>`).join('')}</div></section>
         <section class="block"><h2 class="head">Notities</h2>
             <div class="field" id="straat-field"><label for="wiz-straat">Straatnaam (volledige officiële naam)</label>
                 <input class="input" id="wiz-straat" value="${esc(w.notes.straat)}" autocomplete="off" autocorrect="off" autocapitalize="words" spellcheck="false" enterkeyhint="done" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="straat-list">
@@ -849,6 +856,17 @@ function renderWizard() {
     </div>`;
 }
 
+// Korte namen voor de foto's uit data/cards.json (de lange zinnen vullen anders het hele scherm)
+const PHOTO_LABELS = {
+    'Maak een foto kijkend naar de linkerkant': 'Links',
+    'Maak een foto kijkend naar de rechterkant': 'Rechts',
+    'Maak een foto kijkend naar voren': 'Voor',
+    'Maak een foto kijkend naar achteren': 'Achter',
+    'Maak een foto kijkend naar beneden': 'Beneden',
+    'Maak een foto van het dichtstbijzijnde gebouw': 'Dichtste gebouw'
+};
+const photoLabel = (item) => PHOTO_LABELS[item] || item;
+
 /** Stap 2 ligt als onderblad over de kaart, zodat je de pin kan zien en verslepen */
 function wizardLocationSheet() {
     const w = ui.wizard;
@@ -860,14 +878,17 @@ function wizardLocationSheet() {
         status = zone.valid
             ? `<div class="status-line ok"><strong>Binnen het speelveld.</strong> Versleep de pin als hij niet juist staat.</div>`
             : `<div class="status-line bad"><strong>Buiten het speelveld</strong> (${formatMeters(zone.distance)} van de WEC, max ${formatMeters(zone.maxDistance)}). Kies een plek binnen het speelveld.</div>`;
-        details = `<dl class="kv"><dt>Tot de WEC</dt><dd>${formatMeters(zone.distance)}</dd><dt>Coördinaten</dt><dd class="mono">${fmtCoord(w.location)}</dd>${w.accuracy ? `<dt>GPS</dt><dd>tot op ${Math.round(w.accuracy)} m</dd>` : ''}</dl>`;
+        // Wijk en dichtste straat: daaraan zie je meteen of de pin juist staat
+        const wijk = zone.valid ? getNeighborhoodAtLocation(w.location.lat, w.location.lng) : null;
+        const street = zone.valid ? nearestStreets()[0] : null;
+        details = `<dl class="kv">${wijk ? `<dt>Wijk</dt><dd>${esc(wijk.name)}</dd>` : ''}${street ? `<dt>Straat</dt><dd>${esc(street.name)} <span class="d">${formatMeters(street.meters)}</span></dd>` : ''}${w.accuracy ? `<dt>GPS</dt><dd>tot op ${Math.round(w.accuracy)} m</dd>` : ''}</dl>`;
     }
     const valid = w.location && isWithinGameZone(w.location.lat, w.location.lng).valid;
     return `<div class="sheet" role="dialog" aria-label="Waar staat je fiets?">
         <div class="steps">${[1, 2, 3].map(i => `<i class="${i <= 2 ? 'on' : ''}"></i>`).join('')}</div>
         <h2 class="task">Waar staat je fiets?</h2>
         ${status}${details}
-        <button class="btn ${w.location ? '' : 'btn-main'}" id="wiz-gps" ${w.gpsBusy ? 'disabled' : ''}>${w.gpsBusy ? 'GPS ophalen…' : w.location ? 'GPS opnieuw ophalen' : 'Gebruik mijn GPS'}</button>
+        <button class="btn ${w.location ? '' : 'btn-main'}" id="wiz-gps" ${w.gpsBusy ? 'disabled' : ''}>${w.gpsBusy ? 'GPS ophalen…' : w.accuracy ? 'GPS opnieuw ophalen' : 'Gebruik mijn GPS'}</button>
         <div class="pair"><button class="btn btn-quiet" id="wiz-back">Terug</button><button class="btn btn-main" id="wiz-confirm" ${valid ? '' : 'disabled'}>Dit klopt</button></div>
     </div>`;
 }

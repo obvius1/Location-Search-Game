@@ -158,6 +158,8 @@ h1, h2, h3 { font-family: var(--f-head); font-stretch: 75%; font-weight: 800; li
 .switch:disabled { opacity: .6; cursor: not-allowed; }
 .check { display: flex; align-items: center; gap: 12px; padding: 12px 2px; border-bottom: 1px solid var(--line); }
 .check input { width: 24px; height: 24px; accent-color: var(--ink); flex: none; }
+.checks-2 { display: grid; grid-template-columns: 1fr 1fr; column-gap: 16px; }
+.kv .d { font-family: var(--f-mono); font-weight: 400; font-size: 13px; color: var(--muted); margin-left: 4px; }
 
 /* ===== Onderblad ===== */
 .scrim { position: absolute; inset: 0; background: rgba(8, 10, 12, .2); z-index: 1300; }

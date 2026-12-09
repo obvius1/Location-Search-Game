@@ -1,7 +1,7 @@
 {
-  "name": "Jet Lag The Knock-Off",
-  "short_name": "Jet Lag Game",
-  "description": "Knock-Off versie van het spel Jet Lag, in Gent",
+  "name": "Jet Lag: The Knock-Off",
+  "short_name": "Jet Lag",
+  "description": "Fietsverstoppertje in Gent, in de stijl van Jet Lag",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

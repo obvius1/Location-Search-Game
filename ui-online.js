@@ -54,7 +54,7 @@ function waitingCount() {
 /** Zelfde cijfer in de titel van het tabblad en op het icoon van de geïnstalleerde app */
 function updateBadge() {
     const count = ui.screen === 'game' ? waitingCount() : 0;
-    document.title = (count ? `(${count}) ` : '') + 'Jet Lag Gent';
+    document.title = (count ? `(${count}) ` : '') + 'Jet Lag: The Knock-Off';
     try {
         if (count && navigator.setAppBadge) navigator.setAppBadge(count).catch(() => {});
         else if (!count && navigator.clearAppBadge) navigator.clearAppBadge().catch(() => {});
@@ -242,8 +242,8 @@ function onlineStartScreen(steps) {
     return `<div class="pad">${steps}
         <h2 class="step-title">Samen spelen</h2>
         ${w.error ? `<div class="note bad">${esc(w.error)}</div>` : ''}
-        <section class="block"><h2 class="head">Optionele spelregels</h2>${ruleToggle(false, w.zoneLock)}
-            <button class="btn ${w.joinCode ? '' : 'btn-main'}" id="on-create" ${off}>${w.busy === 'create' ? 'Bezig…' : 'Maak een spel'}</button></section>
+        <section class="block"><button class="btn ${w.joinCode ? '' : 'btn-main'}" id="on-create" ${off}>${w.busy === 'create' ? 'Bezig…' : 'Maak een spel'}</button>
+            ${ruleToggle(false, w.zoneLock, true)}</section>
         <section class="block"><h2 class="head">Het andere team heeft al een code</h2>
             <div class="inline"><input class="input mono" id="on-code" value="${esc(w.joinCode)}" placeholder="ABC123-Z" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Spelcode van het andere team">
                 <button class="btn ${w.joinCode ? 'btn-main' : ''}" id="on-join" ${off}>${w.busy === 'join' ? 'Bezig…' : 'Meedoen'}</button></div></section>
@@ -261,10 +261,12 @@ function onlineShareScreen(steps) {
         ${outdatedNote()}
         ${joined ? '<div class="status-line ok">Het andere team doet mee</div>'
             : `<section class="block"><h2 class="head">Het andere team</h2>
-                <div class="inline"><input class="input code-in" style="font-size:24px;text-align:left" value="${esc(session.code)}" readonly aria-label="Spelcode"><button class="btn" data-share="game">Deel</button></div></section>`}
-        <section class="block"><h2 class="head">Jouw team</h2>
-            <button class="btn" data-share="team">Deel de teamlink</button></section>
+                <div class="inline"><input class="input code-in" style="font-size:24px;text-align:left" value="${esc(session.code)}" readonly aria-label="Spelcode"><button class="btn" data-share="game">Deel</button></div>
+                <div class="status-line">Doet nog niet mee</div></section>`}
         <button class="btn btn-main" id="wiz-next">Verstop je fiets</button>
+        <section class="block"><h2 class="head">Jouw team</h2>
+            <button class="btn btn-quiet" data-share="team">Deel de teamlink</button>
+            <p class="why">Niet naar de tegenstander: met deze link zie je jullie fiets.</p></section>
         <button class="link" id="on-leave">Ander spel</button>
     </div>`;
 }
@@ -311,8 +313,8 @@ async function hideBikeOnline(checklist) {
 function shareLink(kind, btn) {
     const code = Online.session.code;
     return shareText(kind === 'team'
-        ? `Jet Lag Gent, spel ${code}. Link voor ons team (niet naar de tegenstander sturen):\n${Online.teamLink()}`
-        : `Jet Lag Gent: doe mee als het andere team. Spelcode ${code}\n${Online.gameLink()}`, btn);
+        ? `Jet Lag: The Knock-Off, spel ${code}. Link voor ons team (niet naar de tegenstander sturen):\n${Online.teamLink()}`
+        : `Jet Lag: The Knock-Off: doe mee als het andere team. Spelcode ${code}\n${Online.gameLink()}`, btn);
 }
 
 /** Op een gsm het deelmenu (WhatsApp, Messenger); elders kopiëren */
